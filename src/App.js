@@ -2489,6 +2489,13 @@ function formatShortDate(isoDate){
   var d=new Date(isoDate+"T00:00:00");
   return (d.getMonth()+1)+"/"+d.getDate();
 }
+// チャート凡例（MA・VWAP・BB）の値用。fmtPriceLabel は軸ラベル向けに10円単位などへ丸めるため、
+// 凡例に使うと 25期MA 3,316 と 75期MA 3,327 がどちらも「3,320」に潰れて区別できなくなる。
+// 凡例は呼値に近い細かさ（100円以上は1円、未満は0.1円）で出す
+function fmtLegendPrice(v){
+  if(v==null||!isFinite(v)) return "";
+  return Math.abs(v)>=100?Math.round(v).toLocaleString():(Math.round(v*10)/10).toLocaleString();
+}
 // rngを渡すと、その値幅に応じた丸め単位にする（絶対価格だけで丸めると、値幅が
 // 狭い銘柄で複数の価格ラベルが同じ表示に潰れてしまうため）。rng省略時は従来通り。
 function fmtPriceLabel(v,rng){
@@ -2615,11 +2622,41 @@ function DailyMiniChart(p){
     </div>
   );
 }
+// 閉じたカードに出す事実の数値（スキャン結果 s から作る。追加の取得はしない）。
+// VWAPとの距離・RSI・値幅（15分足ATR÷価格）・EMAの並び。取れない項目は出さない
+function cardFacts(s){
+  if(!s||s.real===false) return [];
+  var out=[];
+  var px=s.rawPrice;
+  if(px>0&&s.vwap>0){var g=(px-s.vwap)/s.vwap*100;out.push({label:"VWAPとの距離",val:(g>=0?"+":"")+g.toFixed(1)+"%"});}
+  var sigs=s.signals||[];
+  var rsi=sigs.find(function(x){return x.label&&x.label.indexOf("RSI")===0;});
+  if(rsi){var m=/RSI\(([\d.]+)\)/.exec(rsi.label);if(m)out.push({label:"RSI",val:Math.round(parseFloat(m[1]))});}
+  var atrV=s.atrRawVal!=null?s.atrRawVal:null;
+  if(px>0&&atrV>0)out.push({label:"値幅(ATR)",val:(atrV/px*100).toFixed(2)+"%"});
+  var ema=sigs.find(function(x){return x.label==="EMA整列";});
+  if(ema&&ema.val)out.push({label:"EMA",val:String(ema.val).replace(/\(.*\)$/,"")});
+  return out;
+}
 // ── カードのミニチャート用：5分足（当日分のみ、1分足を5本ずつ束ねて集約） ──
 function CardMiniChart5m(p){
   var data=p.data,H=96;
   var wrapStyle={height:H+16,display:"flex",alignItems:"center",justifyContent:"center"};
   if(data===false){
+    // チャートを読み込む前の空き枠に、スキャン済みの値（事実の数値だけ）を灰色で出す。
+    // カードを1枚ずつ開かなくても銘柄どうしを見比べられるようにするため。
+    // 上がる・下がるの向きや確度は出さない（総合判定を撤去した理由と同じ。色も付けない）
+    var facts=p.facts||[];
+    if(facts.length){
+      return(
+        <div style={Object.assign({},wrapStyle,{flexDirection:"column",gap:4})}>
+          {facts.map(function(f){
+            return <div key={f.label} style={{display:"flex",justifyContent:"space-between",width:"80%",fontSize:10}}><span style={{color:"#4a7090"}}>{f.label}</span><span style={{color:"#94a3b8",fontWeight:700}}>{f.val}</span></div>;
+          })}
+          <span style={{fontSize:8,color:"#2a4060",marginTop:2}}>15分足・スキャン時点／タップでチャート</span>
+        </div>
+      );
+    }
     return <div style={wrapStyle}><span style={{fontSize:9,color:"#2a4060"}}>タップして詳細を見ると表示</span></div>;
   }
   if(data===undefined){
@@ -2950,6 +2987,13 @@ function IntradayChart1m(p){
   var asOfTm=lastCandle?/^(\d{1,2}):(\d{2})/.exec(String(lastCandle.time||"")):null;
   var asOfDateOk=!!(lastCandle&&/^\d{4}-\d{2}-\d{2}$/.test(String(lastCandle.date||"")));
   var asOfLabel=(asOfTm&&asOfDateOk)?formatShortDate(lastCandle.date)+" "+Number(asOfTm[1])+":"+asOfTm[2]+" 時点":"";
+  // VWAPが縦軸の外にあるときの目印と、最後の足の終値からの距離。
+  // 縦軸はローソク足を潰さないよう広げる量に上限がある（expandTo）ため、VWAPが大きく離れると線が画面外に出て、
+  // 「今の値段がVWAPからどれだけ離れているか」がチャートから読めなくなる。凡例で補う
+  var lastClose=lastCandle?lastCandle.close:null;
+  var vwapGapPct=(lastVwap!=null&&lastVwap>0&&lastClose!=null)?(lastClose-lastVwap)/lastVwap*100:null;
+  var vwapOffMark=lastVwap==null?"":lastVwap>mx?" ↑枠外":lastVwap<mn?" ↓枠外":"";
+  var vwapGapText=vwapGapPct!=null?"（現在値は"+(vwapGapPct>=0?"+":"")+vwapGapPct.toFixed(1)+"%）":"";
   var priceLevels=[mx, mn+rng*2/3, mn+rng/3, mn];
   var bodyHalf=CANDLE_W*0.35;
   // 複数日ぶんのデータになりうるので、時刻ラベルには常にその足の日付(M/D)を添える。
@@ -2968,11 +3012,11 @@ function IntradayChart1m(p){
       <div style={{display:"flex",gap:6}}>
         <div style={{position:"relative",flex:1,minWidth:0}}>
           <div onClick={function(){setMaInfoOpen(true);}} style={{position:"absolute",top:4,left:4,zIndex:2,background:"#03080fd0",border:"1px solid #1a2c44",borderRadius:4,padding:"3px 6px",display:"flex",flexDirection:"column",gap:2,cursor:"pointer"}}>
-            <span style={{fontSize:9,color:"#a3e635",whiteSpace:"nowrap"}}>25期MA{lastMa25!=null&&" "+fmtPriceLabel(lastMa25)}</span>
-            <span style={{fontSize:9,color:"#f472b6",whiteSpace:"nowrap"}}>75期MA{lastMa75!=null&&" "+fmtPriceLabel(lastMa75)}</span>
-            {hasVolume?<span style={{fontSize:9,color:"#38bdf8",whiteSpace:"nowrap"}}>VWAP{lastVwap!=null&&" "+fmtPriceLabel(lastVwap)}</span>:<span style={{fontSize:9,color:"#2a4060",whiteSpace:"nowrap"}}>VWAP未対応</span>}
-            {showBoll&&<span style={{fontSize:9,color:"#a78bfa",whiteSpace:"nowrap"}}>BB上{lastBoll&&" "+fmtPriceLabel(lastBoll.upper)}</span>}
-            {showBoll&&<span style={{fontSize:9,color:"#a78bfa",whiteSpace:"nowrap"}}>BB下{lastBoll&&" "+fmtPriceLabel(lastBoll.lower)}</span>}
+            <span style={{fontSize:9,color:"#a3e635",whiteSpace:"nowrap"}}>25期MA{lastMa25!=null&&" "+fmtLegendPrice(lastMa25)}</span>
+            <span style={{fontSize:9,color:"#f472b6",whiteSpace:"nowrap"}}>75期MA{lastMa75!=null&&" "+fmtLegendPrice(lastMa75)}</span>
+            {hasVolume?<span style={{fontSize:9,color:"#38bdf8",whiteSpace:"nowrap"}}>VWAP{lastVwap!=null&&" "+fmtLegendPrice(lastVwap)+vwapOffMark+vwapGapText}</span>:<span style={{fontSize:9,color:"#2a4060",whiteSpace:"nowrap"}}>VWAP未対応</span>}
+            {showBoll&&<span style={{fontSize:9,color:"#a78bfa",whiteSpace:"nowrap"}}>BB上{lastBoll&&" "+fmtLegendPrice(lastBoll.upper)}</span>}
+            {showBoll&&<span style={{fontSize:9,color:"#a78bfa",whiteSpace:"nowrap"}}>BB下{lastBoll&&" "+fmtLegendPrice(lastBoll.lower)}</span>}
             {asOfLabel&&<span style={{fontSize:9,color:"#6a90b0",whiteSpace:"nowrap"}}>{asOfLabel}</span>}
           </div>
         <div ref={scrollRef} onScroll={updateVisibleRange} style={{overflowX:"auto",WebkitOverflowScrolling:"touch"}}>
@@ -3042,6 +3086,24 @@ function signalWeightRank(label){
 // シグナル詳細パネルでの表示名（内部ロジックは「寄り付きレンジ」のまま、見た目だけORBに）
 function displaySignalLabel(label){return label==="寄り付きレンジ"?"ORB":label;}
 
+// ── 指標の2軸要約（「ここまでの流れ」と「今の位置」）──────────────────
+// 指標の行を、どちらへ動いてきたか（EMA・VWAP・OBV）と、その動きの中で今どのあたりか（RSI・BB）に分けて並べ直すだけ。
+// 「下落が続く」と「そろそろ戻る」のように逆を向いて見える行を、1つの状況として読めるようにするため。
+// 総合判定は撤去済み（予測になっていなかった）なので、向き・確度・判定の言葉は足さず、行の文言をそのまま使う。色も付けない
+function signalAxisSummary(signals){
+  var sigs=signals||[];
+  var pick=function(label){return sigs.find(function(x){return x.label===label;});};
+  var strip=function(v){return String(v||"").replace(/\(\d+[<>]\d+[<>]\d+\)$/,"");}; // 「完全下降整列(5<20<60)」の括弧だけ落とす
+  var flow=[],pos=[];
+  var ema=pick("EMA整列");if(ema&&ema.val)flow.push("EMA "+strip(ema.val));
+  var vwap=pick("VWAP");if(vwap&&vwap.val)flow.push("VWAP "+vwap.val);
+  var obv=pick("OBV");if(obv&&obv.val&&obv.val.indexOf("判定不可")<0)flow.push("OBV "+obv.val);
+  var rsi=sigs.find(function(x){return x.label&&x.label.indexOf("RSI(")===0;});
+  if(rsi){var m=/RSI\(([\d.]+)\)/.exec(rsi.label);if(m)pos.push("RSI "+Math.round(parseFloat(m[1])));}
+  var bb=pick("BB");if(bb&&bb.val)pos.push("BB "+bb.val);
+  return {flow:flow,pos:pos};
+}
+
 // ── シグナル詳細（カードの展開パネルとチャートモーダルで共通利用）────────
 function SignalDetailList(p){
   var isMobile=useIsMobile();
@@ -3055,6 +3117,21 @@ function SignalDetailList(p){
     .sort(function(a,b){return signalWeightRank(a.label)-signalWeightRank(b.label);});
   return(
     <div>
+      {/* 時間軸は見出しに出す。チャートは1分足／5分足、カードは5分足なので、末尾の注記だけだと
+          「この行はどの足の値か」を読み飛ばして、チャートと食い違って見えるため */}
+      <div style={{fontSize:isMobile?9:10,fontWeight:700,color:"#8aa8c8",marginBottom:3}}>📊 指標 <span style={{fontWeight:400,color:"#64748b"}}>（15分足・スキャン時点）</span></div>
+      {(function(){
+        var ax=signalAxisSummary(p.signals);
+        if(!ax.flow.length&&!ax.pos.length) return null;
+        // 見出しは「ここまでの」「今の」と時制を入れる。「流れ：下降」だけだと「この先も下がる」と読まれやすいため
+        var line=function(head,items){return items.length?<div style={{display:"flex",gap:6,lineHeight:1.5}}><span style={{color:"#64748b",whiteSpace:"nowrap",minWidth:isMobile?64:72}}>{head}</span><span style={{color:"#94a3b8"}}>{items.join("・")}</span></div>:null;};
+        return(
+          <div style={{fontSize:isMobile?9:10,background:"#071428",border:"1px solid #0f2040",borderRadius:6,padding:isMobile?"6px 8px":"5px 8px",marginBottom:5}}>
+            {line("ここまでの流れ",ax.flow)}
+            {line("今の位置",ax.pos)}
+          </div>
+        );
+      })()}
       <div style={{display:"flex",flexDirection:"column",gap:rowGap}}>
         {sortedSignals.map(function(sig,i){
           return(
@@ -3068,7 +3145,7 @@ function SignalDetailList(p){
           );
         })}
       </div>
-      <div style={{fontSize:isMobile?8:9,color:"#64748b",marginTop:4,textAlign:"right"}}>スキャン時の15分足で計算</div>
+      <div style={{fontSize:isMobile?8:9,color:"#64748b",marginTop:4,textAlign:"right"}}>チャートの足（1分足・5分足）とは別の計算です</div>
       <SignalWeightModal open={weightOpen} onClose={function(){setWeightOpen(false);}}/>
     </div>
   );
@@ -3449,7 +3526,7 @@ function StockCard(p){
           <div style={{display:"flex",flexWrap:"wrap",gap:3,marginTop:2}}>
             {(function(){var ei=earningsInfo(s.earningsDate);return ei&&<span style={bStyle(ei.urgent?"#3a0a0a":"#1c1400","1px solid "+(ei.urgent?"#f43f5e":"#fbbf24"),ei.urgent?"#f87171":"#fbbf24")} title={"決算発表: "+ei.date}>📈決算{ei.label}</span>;})()}
             {(function(){var xi=exRightsInfo(s.exRightsDate);return xi&&<span style={bStyle("#0a1a3a","1px solid #3b82f6","#60a5fa")} title={"権利落ち予想: "+xi.date}>💰権利落ち(予想){xi.label}</span>;})()}
-            {(function(){var ri=relStrengthInfo(s.relStrength);return ri&&<span style={bStyle(ri.strong?"#052e16":"#1f0010","1px solid "+(ri.strong?"#22d3a0":"#f43f5e"),ri.strong?"#22d3a0":"#f43f5e")} title={"対TOPIX相対(前日比差): "+ri.label}>{ri.strong?"🔥対TOPIX":"🧊対TOPIX"}{ri.label}</span>;})()}{(function(){var dn=DAYNIGHT[s.ticker];if(!dn)return null;var pos=dn.day>0;return <span style={bStyle(pos?"#052e16":"#101826","1px solid "+(pos?"#22d3a0":"#2a4060"),pos?"#22d3a0":"#4a7090")} title={"過去1年の値動きの分解（"+dn.days+"日分）: 日中(始値→終値)の累積"+(dn.day>=0?"+":"")+dn.day+"% / 夜間(前日終値→始値)の累積"+(dn.night>=0?"+":"")+dn.night+"%。日中分がプラスなら、持ち越さないデイトレと相性が良い日中型"}>{(pos?"☀️日中+":"🌙日中")+dn.day+"%"}</span>;})()}
+            {(function(){var ri=relStrengthInfo(s.relStrength);return ri&&<span style={bStyle(ri.strong?"#052e16":"#1f0010","1px solid "+(ri.strong?"#22d3a0":"#f43f5e"),ri.strong?"#22d3a0":"#f43f5e")} title={"対TOPIX相対(前日比差): "+ri.label}>{ri.strong?"🔥対TOPIX":"🧊対TOPIX"}{ri.label}</span>;})()}{(function(){var dn=DAYNIGHT[s.ticker];if(!dn)return null;var pos=dn.day>0;return <span style={bStyle(pos?"#052e16":"#101826","1px solid "+(pos?"#22d3a0":"#2a4060"),pos?"#22d3a0":"#4a7090")} title={"過去1年の値動きの分解（"+dn.days+"日分）: 日中(始値→終値)の累積"+(dn.day>=0?"+":"")+dn.day+"% / 夜間(前日終値→始値)の累積"+(dn.night>=0?"+":"")+dn.night+"%。日中分がプラスなら、持ち越さないデイトレと相性が良い日中型（☀️）、マイナスなら日中に下がりやすい（🌙）"}>{(pos?"☀️日中(1年)+":"🌙日中(1年)")+dn.day+"%"}</span>;})()}
             {(function(){var st=sig3BadgeText(s);return st&&<span style={bStyle("#0a1a3a","#2a4060","#60a5fa")} title={"コンフルエンス・EMA整列・出来高の3つがプラスになったのを今日最初に確認した時刻と、その時の価格から今の現在値までの値動き。「前日〜」は寄り前の自動スキャンで確認済み"}>{st}</span>;})()}
             {(function(){var mt=msCardText(s);return mt&&<span style={bStyle(MS_COLOR.bg,MS_COLOR.border,MS_COLOR.text)} title={"今の状態（予測ではありません）。"+(msAsOfText(s.marketState)||"")}>{mt}</span>;})()}
           </div>
@@ -3464,7 +3541,7 @@ function StockCard(p){
 
       {!isMobile&&(
         <div style={{background:"#03080f",borderRadius:6,padding:"2px 4px"}}>
-          <CardMiniChart5m data={cardIntraday}/>
+          <CardMiniChart5m data={cardIntraday} facts={cardFacts(s)}/>
         </div>
       )}
 
@@ -3867,15 +3944,27 @@ function BoardScorePanel(p){
 function SupportZoneRow(p){
   var c=p.color||"#22d3a0";
   var priceColor=p.priceColor||"#d8eeff";
+  var hasPct=p.pct!=null&&isFinite(p.pct);
   return(
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontSize:10,padding:"4px 0",borderBottom:"1px solid #0e2038"}}>
       <span style={{color:"#8aa4c0"}}>{p.label}</span>
       <span style={{display:"flex",alignItems:"center",gap:6}}>
         {p.match&&<span style={{fontSize:9,color:c,background:c+"18",border:"1px solid "+c+"50",borderRadius:4,padding:"1px 5px",whiteSpace:"nowrap"}}>🧱重なり</span>}
         <b style={{color:priceColor,fontSize:11}}>{p.unit}{p.price.toLocaleString()}</b>
+        {/* 現在値からの距離。色は付けない（上下の向きの根拠に見えないよう、指標の行と同じ灰色） */}
+        {hasPct&&<span style={{fontSize:9,color:"#64748b",minWidth:44,textAlign:"right"}}>{(p.pct>=0?"+":"")+p.pct.toFixed(1)+"%"}</span>}
       </span>
     </div>
   );
+}
+// 当日（最新営業日）の1分足から、チャートの凡例と同じVWAPを出す。
+// スキャン時のVWAP（s.vwap・15分足）は時刻が古いことがあり、チャートの値と食い違って見えるため、価格はしごではこちらを優先する
+function latestIntradayVwap(intraday){
+  var m1=intraday&&intraday.m1;
+  if(!m1||!m1.closes||m1.closes.length<2||!m1.volumes) return null;
+  var series=dailyVWAPSeries(m1.closes,m1.highs||m1.closes,m1.lows||m1.closes,m1.volumes,m1.dates||null);
+  var v=series&&series[series.length-1];
+  return (v!=null&&isFinite(v)&&v>0)?v:null;
 }
 // ── 「今の状態」パネル（銘柄詳細で総合判定の欄の代わりに出す。日本株のみ）──────
 // 5部品の値と点数は最初は閉じておき、タップで開く。米国株では呼び出し側で出さない
@@ -3985,6 +4074,55 @@ function SupportZonePanel(p){
   var thickSell=findThickLevels(ob.sellLevels);
   var maxBuy=maxLevel(ob.buyLevels),maxSell=maxLevel(ob.sellLevels);
   var box={background:"#071428",border:"1px solid #2a4060",borderRadius:8,padding:"8px 10px",cursor:"pointer"};
+  // ── 価格はしご：現在値を真ん中に置き、上下の節目を値段の高い順に並べて距離(%)を添える ──
+  // 以前は「サポート」と「レジスタンス」で分け、遠い20日安値が先頭に来ていた。
+  // 判断で先に見る近い値（損切・利確・VWAP）が離れた場所にあり、距離も自分で計算する必要があったため並べ替えた
+  var cur=(p.curPrice!=null&&isFinite(p.curPrice)&&p.curPrice>0)?p.curPrice:null;
+  if(cur){
+    var rows=[];
+    var add=function(r){if(r.price!=null&&isFinite(r.price)&&r.price>0)rows.push(r);};
+    if(resistance){
+      add({label:"R1(20日高値)",price:resistance.r1,color:"#f43f5e",match:findBoardMatch(resistance.r1,thickSell)});
+      if(!profitLoss) add({label:"ATR上限(×1.5)",price:resistance.atrCeil,color:"#f43f5e",match:findBoardMatch(resistance.atrCeil,thickSell)});
+      if(maxSell) add({label:"売り厚め",price:maxSell.price,priceColor:"#fbbf24"});
+    }
+    if(profitLoss){
+      add({label:"ATR利確(×1.5)",price:profitLoss.target,priceColor:"#22d3a0"});
+      add({label:"ATR損切(×0.75)",price:profitLoss.stop,priceColor:"#f43f5e"});
+    }
+    if(p.vwap!=null) add({label:"VWAP（当日）",price:p.isJP?Math.round(p.vwap):parseFloat(p.vwap.toFixed(2)),priceColor:"#38bdf8"});
+    if(support){
+      add({label:"S1(20日安値)",price:support.s1,color:"#22d3a0",match:findBoardMatch(support.s1,thickBuy)});
+      add({label:"ATR下限(×1.5)",price:support.atrFloor,color:"#22d3a0",match:findBoardMatch(support.atrFloor,thickBuy)});
+      if(maxBuy) add({label:"買い厚め",price:maxBuy.price,priceColor:"#fbbf24"});
+    }
+    rows.sort(function(a,b){return b.price-a.price;});
+    var above=rows.filter(function(r){return r.price>cur;}),below=rows.filter(function(r){return r.price<=cur;});
+    // 利確・損切りまでの距離と比率。ATRの利確・損切りはスキャン時の値段から計算した線なので、
+    // 今の値段が動いていると比率も変わる（今の値段で計算し直して出す）
+    var rrLine=null;
+    if(profitLoss&&profitLoss.target!=null&&profitLoss.stop!=null){
+      var up=profitLoss.target-cur,down=cur-profitLoss.stop;
+      if(up>0&&down>0) rrLine="利確まで+"+(up/cur*100).toFixed(1)+"% ／ 損切まで−"+(down/cur*100).toFixed(1)+"% ／ リスク:リターン = 1:"+(up/down).toFixed(1);
+      else if(down<=0) rrLine="現在値がATR損切の線を下回っています（スキャン時から値段が動いています）";
+      else rrLine="現在値がATR利確の線を上回っています（スキャン時から値段が動いています）";
+    }
+    var fmtCur=p.isJP?Math.round(cur).toLocaleString():cur.toFixed(2);
+    var rowEl=function(r,i){return <SupportZoneRow key={r.label+i} label={r.label} price={r.price} unit={unit} color={r.color} priceColor={r.priceColor} match={r.match} pct={(r.price-cur)/cur*100}/>;};
+    return(
+      <div style={box} onClick={p.onInfoClick}>
+        <div style={{fontSize:11,fontWeight:700,color:"#4a90c0",marginBottom:4}}>🎯 サポート・レジスタンス <span style={{fontSize:9,fontWeight:400,color:"#64748b"}}>（現在値からの距離）</span></div>
+        {above.map(rowEl)}
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",fontSize:10,padding:"4px 6px",margin:"2px -6px",background:"#0f2040",borderRadius:4}}>
+          <span style={{color:"#d8eeff",fontWeight:700}}>▶ 現在値</span>
+          <b style={{color:"#d8eeff",fontSize:12}}>{unit}{fmtCur}</b>
+        </div>
+        {below.map(rowEl)}
+        {rrLine&&<div style={{fontSize:9,color:"#8aa4c0",marginTop:5,lineHeight:1.4}}>{rrLine}</div>}
+      </div>
+    );
+  }
+  // 現在値が取れないときは従来の表示（サポート／レジスタンスの2段）
   return(
     <div style={box} onClick={p.onInfoClick}>
       <div style={{fontSize:11,fontWeight:700,color:"#4a90c0",marginBottom:4}}>🎯 サポートゾーン</div>
@@ -4140,7 +4278,7 @@ function StockDetailPanel(p){
               {s.tradeLabel&&<span style={bStyle("#0a0a1a","1px solid "+s.tradeColor,s.tradeColor)}>{s.tradeLabel}</span>}
               {(function(){var ei=earningsInfo(s.earningsDate);return ei&&<span style={bStyle(ei.urgent?"#3a0a0a":"#1c1400","1px solid "+(ei.urgent?"#f43f5e":"#fbbf24"),ei.urgent?"#f87171":"#fbbf24")} title={"決算発表: "+ei.date}>📈決算{ei.label}</span>;})()}
               {(function(){var xi=exRightsInfo(s.exRightsDate);return xi&&<span style={bStyle("#0a1a3a","1px solid #3b82f6","#60a5fa")} title={"権利落ち予想: "+xi.date}>💰権利落ち(予想){xi.label}</span>;})()}
-          {(function(){var ri=relStrengthInfo(s.relStrength);return ri&&<span style={bStyle(ri.strong?"#052e16":"#1f0010","1px solid "+(ri.strong?"#22d3a0":"#f43f5e"),ri.strong?"#22d3a0":"#f43f5e")} title={"対TOPIX相対(前日比差): "+ri.label}>{ri.strong?"🔥対TOPIX":"🧊対TOPIX"}{ri.label}</span>;})()}{(function(){var dn=DAYNIGHT[s.ticker];if(!dn)return null;var pos=dn.day>0;return <span style={bStyle(pos?"#052e16":"#101826","1px solid "+(pos?"#22d3a0":"#2a4060"),pos?"#22d3a0":"#4a7090")} title={"過去1年の値動きの分解（"+dn.days+"日分）: 日中(始値→終値)の累積"+(dn.day>=0?"+":"")+dn.day+"% / 夜間(前日終値→始値)の累積"+(dn.night>=0?"+":"")+dn.night+"%。日中分がプラスなら、持ち越さないデイトレと相性が良い日中型"}>{(pos?"☀️日中+":"🌙日中")+dn.day+"%"}</span>;})()}
+          {(function(){var ri=relStrengthInfo(s.relStrength);return ri&&<span style={bStyle(ri.strong?"#052e16":"#1f0010","1px solid "+(ri.strong?"#22d3a0":"#f43f5e"),ri.strong?"#22d3a0":"#f43f5e")} title={"対TOPIX相対(前日比差): "+ri.label}>{ri.strong?"🔥対TOPIX":"🧊対TOPIX"}{ri.label}</span>;})()}{(function(){var dn=DAYNIGHT[s.ticker];if(!dn)return null;var pos=dn.day>0;return <span style={bStyle(pos?"#052e16":"#101826","1px solid "+(pos?"#22d3a0":"#2a4060"),pos?"#22d3a0":"#4a7090")} title={"過去1年の値動きの分解（"+dn.days+"日分）: 日中(始値→終値)の累積"+(dn.day>=0?"+":"")+dn.day+"% / 夜間(前日終値→始値)の累積"+(dn.night>=0?"+":"")+dn.night+"%。日中分がプラスなら、持ち越さないデイトレと相性が良い日中型（☀️）、マイナスなら日中に下がりやすい（🌙）"}>{(pos?"☀️日中(1年)+":"🌙日中(1年)")+dn.day+"%"}</span>;})()}
             </div>
             <div style={{fontSize:13,color:"#4a7090",marginTop:2,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{s.name}</div>
           </div>
@@ -4224,7 +4362,7 @@ function StockDetailPanel(p){
           <BoardScorePanel board={boardScore}/>
           <BoardMomentumPanel ticker={s.ticker} isJP={s.market==="JP"} quote={tachibanaQuote}/>
           {/* 寄り前は板の厚み（findThickLevels）が板寄せの拮抗で意味を持たないためパネルごと非表示 */}
-          {!preOpen&&<SupportZonePanel support={s.support} resistance={s.resistance} profitLoss={s.profitLoss} quote={tachibanaQuote} isJP={s.market==="JP"} onInfoClick={function(){setShowSupportInfo(true);}}/>}
+          {!preOpen&&<SupportZonePanel support={s.support} resistance={s.resistance} profitLoss={s.profitLoss} quote={tachibanaQuote} isJP={s.market==="JP"} curPrice={liveTick&&liveTick.price!=null?liveTick.price:s.rawPrice} vwap={latestIntradayVwap(intraday)!=null?latestIntradayVwap(intraday):s.vwap} onInfoClick={function(){setShowSupportInfo(true);}}/>}
         </div>
       </div>
 
@@ -4362,7 +4500,10 @@ function MarketBar(){
   var isMobile=useIsMobile();
   var INDICES=[
     {key:"nikkei",  ticker:"^N225",   label:"日経平均",  prefix:"¥", round:true},
-    {key:"dow",     ticker:"^DJI",    label:"NYダウ",    prefix:"$", round:true},
+    // 日経平均の先物（CME・円建て）。ほぼ24時間取引されるため、寄り付き前に「夜の間に日経がどちらへ動いたか」を見る用。
+    // 大阪取引所の夜間取引の値ではない（Yahooに無いため）。前日比はYahooの前日終値基準
+    {key:"nkfut",   ticker:"NIY=F",   label:"日経先物(CME)",prefix:"¥", round:true},
+    {key:"dow",    ticker:"^DJI",    label:"NYダウ",    prefix:"$", round:true},
     {key:"sp500",   ticker:"^GSPC",   label:"S&P500",   prefix:"",  round:true},
     {key:"usdjpy",  ticker:"USDJPY=X",label:"ドル円",    prefix:"¥", round:false},
     {key:"vix",     ticker:"^VIX",    label:"VIX",      prefix:"",  round:false},
@@ -4421,7 +4562,7 @@ function MarketBar(){
   );
   // ── PC/iPad：元の大きめグリッド表示 ─────────────────────────────────
   return(
-    <div style={{background:"#071428",border:"1px solid #0f2040",borderRadius:10,padding:"12px",marginBottom:12,display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:8}}>
+    <div style={{background:"#071428",border:"1px solid #0f2040",borderRadius:10,padding:"12px",marginBottom:12,display:"grid",gridTemplateColumns:"repeat("+INDICES.length+",1fr)",gap:8}}>
       {INDICES.map(function(idx){
         var d=data[idx.key];
         if(!d||d.error) return(
