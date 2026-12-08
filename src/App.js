@@ -3086,6 +3086,24 @@ function signalWeightRank(label){
 // シグナル詳細パネルでの表示名（内部ロジックは「寄り付きレンジ」のまま、見た目だけORBに）
 function displaySignalLabel(label){return label==="寄り付きレンジ"?"ORB":label;}
 
+// ── 指標の2軸要約（「ここまでの流れ」と「今の位置」）──────────────────
+// 指標の行を、どちらへ動いてきたか（EMA・VWAP・OBV）と、その動きの中で今どのあたりか（RSI・BB）に分けて並べ直すだけ。
+// 「下落が続く」と「そろそろ戻る」のように逆を向いて見える行を、1つの状況として読めるようにするため。
+// 総合判定は撤去済み（予測になっていなかった）なので、向き・確度・判定の言葉は足さず、行の文言をそのまま使う。色も付けない
+function signalAxisSummary(signals){
+  var sigs=signals||[];
+  var pick=function(label){return sigs.find(function(x){return x.label===label;});};
+  var strip=function(v){return String(v||"").replace(/\(\d+[<>]\d+[<>]\d+\)$/,"");}; // 「完全下降整列(5<20<60)」の括弧だけ落とす
+  var flow=[],pos=[];
+  var ema=pick("EMA整列");if(ema&&ema.val)flow.push("EMA "+strip(ema.val));
+  var vwap=pick("VWAP");if(vwap&&vwap.val)flow.push("VWAP "+vwap.val);
+  var obv=pick("OBV");if(obv&&obv.val&&obv.val.indexOf("判定不可")<0)flow.push("OBV "+obv.val);
+  var rsi=sigs.find(function(x){return x.label&&x.label.indexOf("RSI(")===0;});
+  if(rsi){var m=/RSI\(([\d.]+)\)/.exec(rsi.label);if(m)pos.push("RSI "+Math.round(parseFloat(m[1])));}
+  var bb=pick("BB");if(bb&&bb.val)pos.push("BB "+bb.val);
+  return {flow:flow,pos:pos};
+}
+
 // ── シグナル詳細（カードの展開パネルとチャートモーダルで共通利用）────────
 function SignalDetailList(p){
   var isMobile=useIsMobile();
@@ -3102,6 +3120,18 @@ function SignalDetailList(p){
       {/* 時間軸は見出しに出す。チャートは1分足／5分足、カードは5分足なので、末尾の注記だけだと
           「この行はどの足の値か」を読み飛ばして、チャートと食い違って見えるため */}
       <div style={{fontSize:isMobile?9:10,fontWeight:700,color:"#8aa8c8",marginBottom:3}}>📊 指標 <span style={{fontWeight:400,color:"#64748b"}}>（15分足・スキャン時点）</span></div>
+      {(function(){
+        var ax=signalAxisSummary(p.signals);
+        if(!ax.flow.length&&!ax.pos.length) return null;
+        // 見出しは「ここまでの」「今の」と時制を入れる。「流れ：下降」だけだと「この先も下がる」と読まれやすいため
+        var line=function(head,items){return items.length?<div style={{display:"flex",gap:6,lineHeight:1.5}}><span style={{color:"#64748b",whiteSpace:"nowrap",minWidth:isMobile?64:72}}>{head}</span><span style={{color:"#94a3b8"}}>{items.join("・")}</span></div>:null;};
+        return(
+          <div style={{fontSize:isMobile?9:10,background:"#071428",border:"1px solid #0f2040",borderRadius:6,padding:isMobile?"6px 8px":"5px 8px",marginBottom:5}}>
+            {line("ここまでの流れ",ax.flow)}
+            {line("今の位置",ax.pos)}
+          </div>
+        );
+      })()}
       <div style={{display:"flex",flexDirection:"column",gap:rowGap}}>
         {sortedSignals.map(function(sig,i){
           return(
