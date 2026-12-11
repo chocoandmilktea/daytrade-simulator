@@ -1,5 +1,5 @@
 // api/news.js
-// TDnet（適時開示）とYahooファイナンスの見出しを取得し、AIで5カテゴリに要約する
+// 適時開示（やのしんを優先、使えないときは東証の閲覧サイト）とYahooファイナンスの見出しを取得し、AIで5カテゴリに要約する
 // ※Web検索は使わず、ここで取得した実データのみをAIに渡す
 
 import * as cheerio from "cheerio";
@@ -13,16 +13,53 @@ export default async function handler(req, res) {
   if (!apiKey) return res.status(500).json({ error: "ANTHROPIC_API_KEY not set" });
 
   try {
-    const [tdnet, yahoo] = await Promise.all([fetchTdnet(), fetchYahooNews()]);
-    const sourceText = buildSourceText(tdnet, yahoo);
+    const [tdnet, yahoo] = await Promise.all([fetchDisclosures(), fetchYahooNews()]);
+    const sourceText = buildSourceText(tdnet.items, yahoo);
     const text = await summarizeWithAI(apiKey, sourceText);
-    return res.status(200).json({ text });
+    // tdnetSource は適時開示の取得元（"yanoshin" / "tdnet" / "none"）。画面は使っていない（確認用）
+    return res.status(200).json({ text, tdnetSource: tdnet.source });
   } catch (e) {
     return res.status(500).json({ error: e.message });
   }
 }
 
-// ── TDnet: 当日の適時開示一覧 ───────────────────────────────
+// ── 適時開示: やのしんを優先し、失敗・0件・読めないときだけ東証の閲覧サイトで取り直す ──
+async function fetchDisclosures() {
+  const yanoshin = await fetchYanoshin();
+  if (yanoshin.length > 0) return { items: yanoshin, source: "yanoshin" };
+  const tdnet = await fetchTdnet();
+  return { items: tdnet, source: tdnet.length > 0 ? "tdnet" : "none" };
+}
+
+// ── やのしん（webapi.yanoshin.jp）: 当日の適時開示一覧 ─────────────
+// 東証サイトと同じく新しい順。1件ずつ {"Tdnet":{...}} で包まれた形と、包まれていない形の両方を読む
+async function fetchYanoshin() {
+  const url = `https://webapi.yanoshin.jp/webapi/tdnet/list/${getJSTDateStr()}.json?limit=30`;
+  try {
+    const r = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" },
+      // 失敗時は東証で取り直すため、東証（8秒）より短くして待ち時間の合計を抑える
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!r.ok) return [];
+    const data = await r.json();
+    if (!data || !Array.isArray(data.items)) return [];
+    const items = [];
+    for (const raw of data.items) {
+      const d = raw && typeof raw === "object" && raw.Tdnet && typeof raw.Tdnet === "object" ? raw.Tdnet : raw;
+      if (!d || typeof d !== "object") continue;
+      // 東証側の取得と同じく、AIに渡すのは会社名と件名のみ（時刻・銘柄コード・PDFは pubdate / company_code / document_url にある）
+      const company = String(d.company_name || "").trim();
+      const title = String(d.title || "").trim();
+      if (company && title) items.push(`${company}: ${title}`);
+    }
+    return items.slice(0, 30);
+  } catch (e) {
+    return [];
+  }
+}
+
+// ── TDnet（東証の閲覧サイト）: 当日の適時開示一覧。やのしんが使えないときの予備 ──
 async function fetchTdnet() {
   const url = `https://www.release.tdnet.info/inbs/I_list_001_${getJSTDateStr()}.html`;
   try {
