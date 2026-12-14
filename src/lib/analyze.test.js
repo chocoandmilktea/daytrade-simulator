@@ -1,6 +1,6 @@
 // src/lib/analyze.js の RSI（calcRSI）のテスト
 // 実行: npm run test:once（監視モードにせず、1回実行して終わる）
-import { calcRSI, calcBoll, analyzeStock } from "./analyze";
+import { calcRSI, calcBoll, analyzeStock, MIN_SCORE_BARS, hasEnoughBarsForScore } from "./analyze";
 
 // 同じ値を n 本並べた系列
 function flat(n, v) {
@@ -54,6 +54,55 @@ describe("calcRSI", function () {
     for (var i = 0; i < 14; i++) expect(out[i]).toBeNull();
     expect(typeof out[14]).toBe("number");
     expect(Number.isNaN(out[14])).toBe(false);
+  });
+
+  // 15本に満たないとき（上場初日の早い枠など）。以前は入力より長い15個の配列を返し、
+  // 15番目に見かけ上の値（横ばい・下げだけなら 0、一度でも上げがあればほぼ100）が入っていた
+  test("15本に満たないときは、入力と同じ長さの null だけの配列を返す", function () {
+    [0, 1, 2, 14].forEach(function (len) {
+      [flat(len, 100), linear(len, 200, -1), linear(len, 100, 1)].forEach(function (arr) {
+        var out = calcRSI(arr);
+        expect(out.length).toBe(len);
+        out.forEach(function (v) { expect(v).toBeNull(); });
+      });
+    });
+  });
+});
+
+describe("足の本数が足りない銘柄（RSI が計算できない15本未満）", function () {
+  function priceData(n) {
+    var closes = linear(n, 500, 1);
+    var dates = [];
+    for (var i = 0; i < n; i++) dates.push("2026-12-11");
+    return {
+      closes: closes, highs: closes.slice(), lows: closes.slice(), opens: closes.slice(),
+      volumes: flat(n, 1000), dates: dates,
+      currentPrice: closes[n - 1], previousClose: 500, real: true,
+    };
+  }
+
+  test("必要な本数は15本（RSI の14回分の値動き）", function () {
+    expect(MIN_SCORE_BARS).toBe(15);
+  });
+
+  test("hasEnoughBarsForScore は15本未満で false、15本以上で true", function () {
+    expect(hasEnoughBarsForScore(priceData(1))).toBe(false);
+    expect(hasEnoughBarsForScore(priceData(14))).toBe(false);
+    expect(hasEnoughBarsForScore(priceData(15))).toBe(true);
+    expect(hasEnoughBarsForScore(null)).toBe(false);
+    expect(hasEnoughBarsForScore({})).toBe(false);
+  });
+
+  test("analyzeStock は15本未満だと「データ不足」とわかる例外を投げる（toFixed の TypeError ではない）", function () {
+    expect(function () {
+      analyzeStock({ ticker: "9999.T", name: "テスト", market: "JP" }, priceData(14), null, {});
+    }).toThrow(/データ不足/);
+  });
+
+  test("analyzeStock は15本ちょうどなら計算でき、RSI の欄が出る", function () {
+    var s = analyzeStock({ ticker: "9999.T", name: "テスト", market: "JP" }, priceData(15), null, {});
+    var rsi = s.signals.find(function (x) { return x.label.indexOf("RSI") === 0; });
+    expect(rsi).toBeTruthy();
   });
 });
 
