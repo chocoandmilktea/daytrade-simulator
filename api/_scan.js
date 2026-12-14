@@ -53,6 +53,24 @@ export const SLOT_SESSIONS = {
 const WAIT_MS = 300;       // Yahooの429対策：銘柄ごとの待機
 const DEFAULT_LIMIT = 5;   // 1バッチあたりの既定件数
 
+// 最後の足がスキャン日よりこの日数（暦日）を超えて古い銘柄は「売買なしで対象外」にする。
+// 東証の休みで最後の足があくのは、年末年始で最長7日（1/4 が土曜の年の 12/30→1/6）、
+// 2019年の改元の連休で11日（4/26→5/7）。薄商いで休み前日に約定が無いとさらに1〜2日延びるため、余裕をみて14日にした。
+// 超えるのは売買停止・上場廃止の前・取得元の長い欠けなど（例: 7709 は 9/30 の足が 11/13 まで返り続けた）
+export const INACTIVE_DAYS = 14;
+var DAY_MS = 24 * 60 * 60 * 1000;
+function parseYmd(s) {
+  var m = typeof s === "string" && /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+}
+// lastDate（最後の足の日付）が date（スキャン日）より INACTIVE_DAYS を超えて前なら true。
+// どちらかの日付が無い・読めないときは false（今までどおりスキャンする）
+export function isInactiveSeries(lastDate, date) {
+  var last = parseYmd(lastDate), today = parseYmd(date);
+  if (last == null || today == null) return false;
+  return Math.round((today - last) / DAY_MS) > INACTIVE_DAYS;
+}
+
 export function sessionFromSlot(slot) {
   return SLOT_SESSIONS[String(slot)] || null;
 }
@@ -443,7 +461,7 @@ export async function runScanBatch(opts) {
         return { error: "universe empty" };
       }
       return {
-        done: 0, total: ready.length, nextOffset: 0, requested: 0, failed: [], insufficient: [],
+        done: 0, total: ready.length, nextOffset: 0, requested: 0, failed: [], insufficient: [], inactive: [],
         session: session, stored: 0, elapsedMs: Date.now() - startedAt,
         built: built || { saved: false },
       };
@@ -491,6 +509,7 @@ export async function runScanBatch(opts) {
   var rows = [];
   var failed = [];
   var insufficient = [];
+  var inactive = [];
   for (var i = 0; i < batch.length; i++) {
     // Yahooの429対策。1件目の前には入れない（10秒の枠を無駄に消費しないため）
     if (i > 0) await sleep(WAIT_MS);
@@ -498,6 +517,15 @@ export async function runScanBatch(opts) {
     try {
       var payload = await fetchStockPayload(stock.ticker);
       var pd = toPriceData(payload);
+      var lastDate = pd.dates && pd.dates.length ? pd.dates[pd.dates.length - 1] : null;
+      // 最後の足が INACTIVE_DAYS（14日）を超えて古い銘柄は、売買が止まっている（売買停止・上場廃止の前など）。
+      // 古い足で点数を付け続けないよう「売買なしで対象外」として分けて返し、結果には保存しない。
+      // 銘柄リストからは外さないので、売買が戻れば次のスキャンから自動で対象に戻る
+      if (isInactiveSeries(lastDate, date)) {
+        inactive.push(stock.ticker);
+        console.log("[scan] " + stock.ticker + " 売買なしで対象外（最終足 " + lastDate + "・" + INACTIVE_DAYS + "日より前）");
+        continue;
+      }
       // 足が MIN_SCORE_BARS（15本）に満たない銘柄（上場初日の早い枠など）は RSI が出せずスコアを付けられない。
       // 取得や計算の不具合ではないため「失敗」には数えず、「データ不足で対象外」として分けて返す。結果には保存しない
       if (!hasEnoughBarsForScore(pd)) {
@@ -509,8 +537,7 @@ export async function runScanBatch(opts) {
       // scoreHist / intradayHist も localStorage 由来なのでサーバーでは空のまま。
       var s = analyzeStock(stock, pd, null, {});
       // 鮮度チェック：取得データの最終日付が対象日と違えば stale（祝日・メンテ時間帯の検出用。
-      // 除外はしない＝呼び出し側・集計側で判断できるように印だけ付ける）
-      var lastDate = pd.dates && pd.dates.length ? pd.dates[pd.dates.length - 1] : null;
+      // INACTIVE_DAYS 以内の古さなら除外はしない＝呼び出し側・集計側で判断できるように印だけ付ける）
       priceData[stock.ticker] = pd;
       rows.push({
         ticker: stock.ticker,
@@ -569,6 +596,7 @@ export async function runScanBatch(opts) {
     requested: batch.length,       // 今回処理を試みた件数
     failed: failed,                // 取得・計算に失敗してスキップした銘柄
     insufficient: insufficient,    // 足が15本未満でスコアを付けられず、対象外にした銘柄（失敗には含めない）
+    inactive: inactive,            // 最後の足が INACTIVE_DAYS を超えて古く、売買なしで対象外にした銘柄（失敗には含めない）
     session: session,
     stored: stored,                // マージ後にキーへ入っている総件数
   };

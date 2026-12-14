@@ -166,6 +166,10 @@ Vercelから立花APIを**直接叩かない**。`App.js → api/*.js → tachib
   - **Vercel 側にロック機構は一切ない。** 壊れていないのは実装が安全だからではなく、呼び出し側の `tachibana-server/scanner.js` が `running` / `runningSlot` フラグで排他し、バッチを必ず前の応答を待ってから次を投げる直列呼び出しにしているため。この前提が崩れる変更（並列化、別クライアントからの `scan-run` 呼び出し）はデータ破壊に直結する
   - 同種の read-modify-write は `api/sync.js` にもある。デバイス間同期の POST（`lastSectors` 未送信時に `user:<userId>` を `get` してから `set`）
 - 停滞検知あり: 同一 `offset` が3回連続で返った場合はループを中断する（`MAX_SAME_OFFSET = 3`）
+- スコアを付けずに飛ばす銘柄が2種類ある。どちらも `failed`（失敗）には数えず、結果（`scan:<date>:<slot>`）にも保存せず、銘柄リストからも外さない
+  - データ不足（戻り値 `insufficient`）… 15分足が `MIN_SCORE_BARS`（15本）未満
+  - 売買なし（戻り値 `inactive`）… 15分足の最後の日付がスキャン日より `INACTIVE_DAYS`（14日、暦日）を超えて古い（売買停止・上場廃止の前など）。判定は `isInactiveSeries()`。14日以内の古さは除外せず、行に `stale: true` を付けて保存する（寄り前の 8:50 の枠は全行が stale）
+  - `tachibana-server/scanner.js` は `failed` しか数えないため、この2種類の件数は Railway のログに出ない（Vercel のログに1銘柄1行出る）
 - スキャン対象の銘柄リスト（ユニバース）は**サーバー側で組み立てる**。以前あった無認証のPOST口は廃止済み
 - ユニバース本体 `scan:universe` のTTLは7日（`UNIVERSE_TTL`）。`scan:universe:meta` も同じ7日
 - 組み立て済みマーク `scan:universe:built` のTTLは3日。本体（7日）より短いのは意図的
