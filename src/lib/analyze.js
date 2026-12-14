@@ -32,18 +32,26 @@ export function calcRSI(arr){
     if(change>=0)avgGain+=change;else avgLoss-=change;
   }
   avgGain/=period;avgLoss/=period;
-  // 下げ幅の平均が0のときに0で割らないよう、ごく小さな値で代用する。
-  // || で判定しているため、下げ幅の平均が NaN のときも代用される。
-  // 注意：上げ幅も下げ幅も0（値動きがまったく無い）だと、RSI は 50 ではなく 0 になる（既知の問題。docs/HANDOFF.md 参照）
-  out.push(100-100/(1+avgGain/(avgLoss||1e-9)));
+  out.push(rsiFromAverages(avgGain,avgLoss));
   // 以降は Wilder の平滑化：前回の平均に 13/14、新しい1本の値動きに 1/14 の重みをかける
   for(var j=period+1;j<arr.length;j++){
     var latestChange=arr[j]-arr[j-1];
     avgGain=(avgGain*(period-1)+Math.max(latestChange,0))/period;
     avgLoss=(avgLoss*(period-1)+Math.max(-latestChange,0))/period;
-    out.push(100-100/(1+avgGain/(avgLoss||1e-9)));
+    out.push(rsiFromAverages(avgGain,avgLoss));
   }
   return out;
+}
+// 上げ幅の平均と下げ幅の平均から RSI を出す（calcRSI の内部用）
+// 上げ幅も下げ幅も0（値動きがまったく無い）ときは、どちらの根拠も無いので中立の 50 にする
+// （以前は 0 になり、売られすぎと誤判定されていた。calcStoch も値動きが無いときは 50）。
+// 一度でも値動きがあれば平滑化した平均は正確な0には戻らないため、50 になるのは
+// 系列の先頭から一度も値動きが無い間だけ。
+// 下げ幅の平均だけが0のときは、0で割らないようごく小さな値で代用する（RSI はほぼ100）。
+// || で判定しているため、下げ幅の平均が NaN のときも代用される。
+function rsiFromAverages(avgGain,avgLoss){
+  if(avgGain===0&&avgLoss===0)return 50;
+  return 100-100/(1+avgGain/(avgLoss||1e-9));
 }
 export function calcBoll(arr){var p=20,k=2;return arr.map(function(_,i){if(i<p-1)return null;var bl=arr.slice(i-p+1,i+1),m=bl.reduce(function(a,b){return a+b;})/p,sd=Math.sqrt(bl.reduce(function(a,b){return a+(b-m)*(b-m);},0)/p);return{upper:m+k*sd,lower:m-k*sd};});}
 export function calcStoch(closes,highs,lows){var p=14;return closes.map(function(_,i){if(i<p-1)return null;var hi=Math.max.apply(null,highs.slice(i-p+1,i+1)),lo=Math.min.apply(null,lows.slice(i-p+1,i+1));if(lo===hi)return 50;return((closes[i]-lo)/(hi-lo))*100;});}
