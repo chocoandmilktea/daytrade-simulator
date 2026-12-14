@@ -5968,7 +5968,7 @@ function ReviewResultPanel(){
                 <div style={{width:96,flexShrink:0,textAlign:"right",color:"#4a7090",fontFamily:"monospace"}}>{n?((s.tp||0)+"/"+(s.sl||0)+"/"+(s.close||0)):"—"}</div>
                 <div style={{width:38,flexShrink:0,textAlign:"right",color:wrColor(s.winRate),fontWeight:700}}>{s.winRate!=null?Math.round(s.winRate*100)+"%":"—"}</div>
                 <div style={{width:54,flexShrink:0,textAlign:"right",color:pnlColor(s.avgPnl),fontWeight:700}}>{pct(s.avgPnl)}</div>
-                <div style={{width:58,flexShrink:0,textAlign:"right",color:pnlColor(s.diff),fontWeight:700}}>{pct(s.diff)}</div>
+                <div style={{width:58,flexShrink:0,textAlign:"right",color:pnlColor(s.diffPooled),fontWeight:700}}>{pct(s.diffPooled)}</div>
               </div>
             );
           })}
@@ -5998,6 +5998,7 @@ function ReviewResultPanel(){
           <div>※1回平均：1回の売買で平均して何%増えたか・減ったか</div>
           <div>※基準：15:00の枠の全銘柄を同じ売り方で買った場合。これを上回り、かつプラスなら良い</div>
           <div>※札は「買わない」ための目印なので、基準より悪ければ札は役に立っている</div>
+          <div>※基準との差：その組の全件の1回平均から、同じ日の基準の全件の1回平均を引いた値（件数の多い日ほど重く数える）</div>
           <div>{"※Claude の基準との差は、基準がある日だけで計算している（件数は "+(claudeT.diffN!=null?claudeT.diffN:0)+" 件）"}</div>
           <div>※20営業日ほどたまるまでは参考の値</div>
         </div>
