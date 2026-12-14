@@ -17,7 +17,34 @@
 // ── 基本テクニカル指標 ────────────────────────────────────────────────────
 export function calcEMA(arr,p){var k=2/(p+1),out=[arr[0]];for(var i=1;i<arr.length;i++)out.push(arr[i]*k+out[i-1]*(1-k));return out;}
 export function calcMACD(arr){var e12=calcEMA(arr,12),e26=calcEMA(arr,26),ml=e12.map(function(v,i){return v-e26[i];}),sig=calcEMA(ml,9);return ml.map(function(v,i){return{hist:v-sig[i]};});}
-export function calcRSI(arr){var p=14,out=[];for(var x=0;x<p;x++)out.push(null);var ag=0,al=0;for(var i=1;i<=p;i++){var diff2=arr[i]-arr[i-1];if(diff2>=0)ag+=diff2;else al-=diff2;}ag/=p;al/=p;out.push(100-100/(1+ag/(al||1e-9)));for(var j=p+1;j<arr.length;j++){var diff=arr[j]-arr[j-1];ag=(ag*(p-1)+Math.max(diff,0))/p;al=(al*(p-1)+Math.max(-diff,0))/p;out.push(100-100/(1+ag/(al||1e-9)));}return out;}
+// RSI（相対力指数。直近14回分の値動き（足15本）の値上がり幅と値下がり幅の比から、買われすぎ・売られすぎを0〜100で表す）
+// 戻り値は arr と同じ並び。最初の14本は計算に必要な本数が足りないため null。
+// arr が15本に満たないときも、15本目の位置に見かけ上の値が1つ入る（従来どおりの挙動）。
+// 足りない足との差は NaN になって下げ幅の側に入り、下の 1e-9 の代用で数値に戻るため、
+// 一度でも値上がりがあればほぼ100、無ければ0になる。
+export function calcRSI(arr){
+  var period=14,out=[];
+  for(var x=0;x<period;x++)out.push(null);
+  // 最初の平均：先頭15本（14回分の値動き）を、上げ幅と下げ幅に分けて単純平均する
+  var avgGain=0,avgLoss=0;
+  for(var i=1;i<=period;i++){
+    var change=arr[i]-arr[i-1];
+    if(change>=0)avgGain+=change;else avgLoss-=change;
+  }
+  avgGain/=period;avgLoss/=period;
+  // 下げ幅の平均が0のときに0で割らないよう、ごく小さな値で代用する。
+  // || で判定しているため、下げ幅の平均が NaN のときも代用される。
+  // 注意：上げ幅も下げ幅も0（値動きがまったく無い）だと、RSI は 50 ではなく 0 になる（既知の問題。docs/HANDOFF.md 参照）
+  out.push(100-100/(1+avgGain/(avgLoss||1e-9)));
+  // 以降は Wilder の平滑化：前回の平均に 13/14、新しい1本の値動きに 1/14 の重みをかける
+  for(var j=period+1;j<arr.length;j++){
+    var latestChange=arr[j]-arr[j-1];
+    avgGain=(avgGain*(period-1)+Math.max(latestChange,0))/period;
+    avgLoss=(avgLoss*(period-1)+Math.max(-latestChange,0))/period;
+    out.push(100-100/(1+avgGain/(avgLoss||1e-9)));
+  }
+  return out;
+}
 export function calcBoll(arr){var p=20,k=2;return arr.map(function(_,i){if(i<p-1)return null;var bl=arr.slice(i-p+1,i+1),m=bl.reduce(function(a,b){return a+b;})/p,sd=Math.sqrt(bl.reduce(function(a,b){return a+(b-m)*(b-m);},0)/p);return{upper:m+k*sd,lower:m-k*sd};});}
 export function calcStoch(closes,highs,lows){var p=14;return closes.map(function(_,i){if(i<p-1)return null;var hi=Math.max.apply(null,highs.slice(i-p+1,i+1)),lo=Math.min.apply(null,lows.slice(i-p+1,i+1));if(lo===hi)return 50;return((closes[i]-lo)/(hi-lo))*100;});}
 
