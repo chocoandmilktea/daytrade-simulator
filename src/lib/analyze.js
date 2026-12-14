@@ -399,6 +399,10 @@ export function analyzeStock(stock,pd,vixVal,opts){
   var BB_LOOKBACK_S=130;// short: 約5日相当
   var BB_LOOKBACK_M=260;// mid:   約10日相当
   var BB_LOOKBACK_L=520;// stable: 約20日相当
+  // BBの「値動きなし」の判定基準：バンド幅（上限−下限）がバンドの中心（直近20本の平均株価）の何倍以下か。
+  // 呼値1つ分の値動き（5万円台で0.1円なら幅は約1.7e-6倍）より十分小さく、
+  // 小数の価格で横ばいのときに計算の誤差で残る幅（約1e-13倍）より十分大きい値にしている
+  var BB_FLAT_RATIO=1e-9;
   var YEAR_BARS=closes.length;     // 取得全期間を52週相当として使用
   // ───────────────────────────────────────────────────────────────────────
   var macdArr=calcMACD(closes),rsiVal=calcRSI(closes)[n];
@@ -606,8 +610,17 @@ export function analyzeStock(stock,pd,vixVal,opts){
 
   // ── BB位置（最大8点）+ BB収束ボーナス（最大7点）────────────────────────
   if(bollVal){
+    // 終値が20本続けて同じ（売買が無い・価格が張り付いている）とバンド幅が0になり、
+    // 以前は「下限→反発」+8 と「強収束(0%)」+7（判定期間ずっと横ばいなら「平常(NaN%)」）が付いていた。
+    // バンドの位置も幅の比も「値が動いていない」ことしか表さないため、どちらも「値動きなし」として加点しない。
+    // 完全一致で判定しないのは、小数の価格だと計算の誤差でごくわずかな幅が残るため（基準は BB_FLAT_RATIO）
+    // 判定は直近20本の終値だけで行い、現在値（price）は見ない。終値が横ばいなら現在値だけ動いていても「値動きなし」
+    // 中心値は絶対値で比べる（負の値が来ても基準が負になって判定が効かなくならないように）
+    var bbMid=(bollVal.upper+bollVal.lower)/2;
+    var bbFlat=(bollVal.upper-bollVal.lower)<=Math.abs(bbMid)*BB_FLAT_RATIO;
     var bbPos=(closes[n]-bollVal.lower)/(bollVal.upper-bollVal.lower||1);
-    if(price<=bollVal.lower){sc+=8;signals.push({label:"BB",val:"下限→反発",state:1});}
+    if(bbFlat){signals.push({label:"BB",val:"値動きなし",state:0});}
+    else if(price<=bollVal.lower){sc+=8;signals.push({label:"BB",val:"下限→反発",state:1});}
     else if(bbPos<0.2){sc+=5;signals.push({label:"BB",val:"下限付近",state:1});}
     else if(price>=bollVal.upper){sc-=6;signals.push({label:"BB",val:"上限→過熱",state:-1});}
     else if(bbPos>0.8){sc+=1;signals.push({label:"BB",val:"上限付近",state:0});}
@@ -619,7 +632,11 @@ export function analyzeStock(stock,pd,vixVal,opts){
     for(var bi=n-bbLookback+1;bi<=n;bi++){
       if(bollArr[bi]){recentBW.push(bollArr[bi].upper-bollArr[bi].lower);}
     }
-    if(recentBW.length>=3){
+    if(recentBW.length>=3&&bbFlat){
+      // bwRatio は未設定のまま（初動スコアの BB収束 は「─」・0点になる）
+      signals.push({label:"BB収束",val:"値動きなし",state:0});
+    }
+    else if(recentBW.length>=3){
       var bwAvg=recentBW.reduce(function(a,b){return a+b;})/recentBW.length;
       var bwNow=bollVal.upper-bollVal.lower;
       var bwRatio=bwNow/bwAvg;
