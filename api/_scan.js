@@ -27,6 +27,7 @@ import { gunzipSync } from "zlib";
 import { fetchStockPayload, fetchTachibanaQuotes } from "./stock.js";
 import { analyzeStock, hasEnoughBarsForScore, MIN_SCORE_BARS } from "../src/lib/analyze.js";
 import { calcMarketState, isTachibanaQuoteTime, toTachibanaQuoteSet, marketBadge } from "../src/lib/marketState.js";
+import { isDailyFresh, isPreOpenSlot } from "../src/lib/rankingSource.js";
 
 const redis = Redis.fromEnv();
 
@@ -154,10 +155,16 @@ export async function saveUniverse(payload) {
 // 以前はアプリ（App.js）が手動スキャンのたびに無認証でPOSTしていたが、書き込み口を
 // 外部に晒したままにしないため、同じ内容をサーバー側で組み立てるようにした。
 // 骨格はフロントの buildStockUniverse と同じ：
-//   ① 同期済みの last_sectors があれば /api/sector?sectors=… を叩く
+//   ① 同期済みの scanSectors（自動スキャン専用の業種。アプリの「自動スキャンの業種」）があれば
+//      /api/sector?sectors=… を叩く。空・未設定なら指定なし（全市場）。
+//      手元の検索の「前回の業種」（lastSectors）は見ない（手元で業種を見て回るたびに自動スキャンの
+//      顔ぶれが変わらないようにするため。2026-12 に切り離した）
 //   ② セクター指定が無い／0件だった場合は /api/ranking?market=jp へフォールバック
 //   ③ ticker単位の先勝ちで重複除去（件数の絞り込み・並べ替えはしない＝返却順のまま）
 //   ④ お気に入り・トレード中（status が waiting か active）の銘柄を末尾に追加
+// ランキングの元データは立花。取れないときは立花の控えか日足（api/ranking.js）。
+// 寄り前の枠（8:50）は立花の出来高が全銘柄0でコード順になるため、basis=daily で前日の日足だけを使う。
+// 日足が古い（DAILY_MAX_AGE_DAYS を超える）・無いときは組み直さず、前のリストを使う
 //
 // 【userIdについて】リクエストからは一切受け取らず、環境変数 SCAN_SYNC_USER_ID の
 // 固定値だけを見る。外部から渡されたuserIdで他人の同期データを読ませないため。
@@ -260,6 +267,7 @@ export async function buildUniverse(opts) {
     throw e;
   }
   if (!built.saved && built.reason === "empty") await extendUniverseTtl("組み立て結果0件");
+  if (!built.saved && built.reason === "stale") await extendUniverseTtl("日足が古い");
   return built;
 }
 
@@ -284,13 +292,21 @@ async function buildAndSaveUniverse(opts) {
 
   var tSync = Date.now();
 
-  var sectors = normalizeSectors(sync && sync.lastSectors);
-  var stocks = [], origin = "";
+  var sectors = normalizeSectors(sync && sync.scanSectors);
+  var basis = isPreOpenSlot(o.slot) ? "daily" : null;
+  var basisQs = basis ? "&basis=" + basis : "";
+  var stocks = [], origin = "", got = null, wholeSector = false;
   if (sectors.length) {
     try {
-      var sectorJson = await fetchJsonWithin(base + "/api/sector?sectors=" + encodeURIComponent(sectors.join(",")), deadline);
+      var sectorJson = await fetchJsonWithin(base + "/api/sector?sectors=" + encodeURIComponent(sectors.join(",")) + basisQs, deadline);
       stocks = Array.isArray(sectorJson.stocks) ? sectorJson.stocks : [];
       origin = "sector(" + sectors.join("/") + ")";
+      got = sectorJson;
+      // 業種内の全銘柄が出来高上位の枠に入っている＝日ごとに顔ぶれが入れ替わらない（2026-10 の精密機器1業種と同じ）
+      wholeSector = !!(stocks.length && sectorJson.wholeSector);
+      if (wholeSector) {
+        console.log("[scan-universe] 業種内の全銘柄（" + sectorJson.sectorTotal + "件）が入っているため、日ごとに顔ぶれが入れ替わらない: " + sectors.join("/"));
+      }
     } catch (e) {
       console.warn("[scan-universe] /api/sector 失敗: " + e.message + " — 通常ランキングに切り替えます");
     }
@@ -298,10 +314,14 @@ async function buildAndSaveUniverse(opts) {
   // 業種指定が無い場合も、指定したが0件だった場合も通常ランキングで代替する
   // （フロントの buildStockUniverse と同じ挙動）
   if (!stocks.length) {
-    var rankingJson = await fetchJsonWithin(base + "/api/ranking?market=jp", deadline);
+    var rankingJson = await fetchJsonWithin(base + "/api/ranking?market=jp" + basisQs, deadline);
     stocks = Array.isArray(rankingJson.stocks) ? rankingJson.stocks : [];
     origin = sectors.length ? "ranking(業種で取れなかったため代替)" : "ranking";
+    got = rankingJson;
+    wholeSector = false;
   }
+  var dataSource = (got && got.source) || null;
+  var dataDate = (got && got.dataDate) || null;
 
   var tRanking = Date.now();
 
@@ -312,7 +332,11 @@ async function buildAndSaveUniverse(opts) {
   // ランキングが空のまま成功扱いで返ると0件のリストができる。保存すると正常なリストを
   // 上書きしてしまうため、日本株が0件なら保存せず前回のリストを使い続ける
   var result;
-  if (!composed.tickers.filter(isJPEntry).length) {
+  if (dataSource === "yahoo-daily" && !isDailyFresh(dataDate, o.date)) {
+    // 日足の定時実行が止まったままのとき、何日も前の上位で組み直さない（前のリストを使い続ける）
+    result = { ok: false, reason: "stale" };
+    console.log("[scan-universe] 日足が古いため保存しない（前回のリストを使う） 日足:" + dataDate + " スキャン日:" + o.date);
+  } else if (!composed.tickers.filter(isJPEntry).length) {
     result = { ok: false, reason: "empty" };
     console.log("[scan-universe] 組み立て結果が0件のため保存しない（前回のリストを使う） " + origin +
       " ランキング:" + composed.rankingCount + "件 お気に入り:" + composed.favAdded +
@@ -331,7 +355,10 @@ async function buildAndSaveUniverse(opts) {
   try {
     await redis.set("scan:universe:meta", JSON.stringify({
       builtAt: new Date().toISOString(), source: origin, count: composed.tickers.length,
-      saved: !!result.ok, totalMs: tSave - t0,
+      saved: !!result.ok, reason: result.ok ? null : result.reason,
+      // dataSource: tachibana / tachibana-snapshot / yahoo-daily、dataDate: 控え・日足の日付、basis: 8:50 は "daily"
+      dataSource: dataSource, dataDate: dataDate, basis: basis, slot: o.slot || null, wholeSector: wholeSector,
+      totalMs: tSave - t0,
       parts: { sync: tSync - t0, ranking: tRanking - tSync, merge: tMerge - tRanking, save: tSave - tMerge },
     }), { ex: UNIVERSE_TTL });
   } catch (e) { /* 計測の失敗は無視する */ }
@@ -341,6 +368,8 @@ async function buildAndSaveUniverse(opts) {
     favAdded: composed.favAdded,
     tradeAdded: composed.tradeAdded,
     origin: origin,
+    dataSource: dataSource,
+    dataDate: dataDate,
     saved: !!result.ok,
     reason: result.ok ? null : result.reason,
   };
@@ -451,7 +480,7 @@ export async function runScanBatch(opts) {
       if (!markSaved) return { error: "universe build mark save failed" };
       var built = null;
       try {
-        built = await buildUniverse({ host: o.host });
+        built = await buildUniverse({ host: o.host, date: date, slot: slot });
       } catch (e) {
         console.log("[scan] 銘柄リストの組み立てに失敗: " + e.message + " — 前回のリストで続行します");
       }

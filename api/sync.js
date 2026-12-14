@@ -18,6 +18,7 @@
 
 import { Redis } from '@upstash/redis';
 import { gzipSync, gunzipSync } from 'zlib';
+import { RANKING_DAILY_KEY } from '../src/lib/rankingSource.js';
 
 const redis = Redis.fromEnv();
 const TTL = 60 * 60 * 24 * 90; // 90日（秒）
@@ -284,6 +285,59 @@ async function handleReviewResult(req, res) {
   return res.status(405).json({ error: 'method not allowed' });
 }
 
+// ⑥ 日足のランキング用データ（daytrade-data の scripts/ranking-build.mjs が平日の夕方と朝に POST し、
+//    api/ranking.js が立花のランキングを取れないときと寄り前の 8:50 の枠に使う）
+// POST: 合言葉必須。{ version, source, date: "YYYY-MM-DD", builtAt, count, rows: [{code,name,sector,price,prevClose,volume}] }。
+//       行が RANKING_DAILY_MIN_ROWS 未満（手元の試しの一部だけ等）と、保存済みより古い日付は受け付けない。
+//       RANKING_DAILY_MAX_BYTES を超えたら 413。期限 RANKING_DAILY_TTL で ranking:daily へ上書き
+// GET : 認証なし。行は返さず { date, builtAt, count, source } だけ（送る側が「もう送ったか」を見るため）。無ければ null
+const RANKING_DAILY_MAX_BYTES = 900 * 1024; // Upstash の1リクエスト1MBに余裕を残す
+const RANKING_DAILY_TTL = 60 * 60 * 24 * 5; // 5日（秒）。連休明けの朝まで残す。古さの判定は使う側（DAILY_MAX_AGE_DAYS）
+const RANKING_DAILY_MIN_ROWS = 1000; // 内国株は約3,700銘柄。これより少なければ全銘柄ぶんではない
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+async function readRankingDaily() {
+  let v = await redis.get(RANKING_DAILY_KEY);
+  if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { v = null; } }
+  return v && typeof v === 'object' ? v : null;
+}
+async function handleRankingDaily(req, res) {
+  if (req.method === 'POST') {
+    if (!isAuthed(req)) return res.status(401).json({ error: 'unauthorized' });
+    let body = req.body;
+    if (typeof body === 'string') {
+      try { body = JSON.parse(body); } catch (e) { return res.status(400).json({ error: 'invalid json' }); }
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return res.status(400).json({ error: 'object required' });
+    if (!YMD_RE.test(String(body.date || ''))) return res.status(400).json({ error: 'date (YYYY-MM-DD) required' });
+    if (!Array.isArray(body.rows) || body.rows.length < RANKING_DAILY_MIN_ROWS) {
+      return res.status(400).json({ error: 'rows too few', rows: Array.isArray(body.rows) ? body.rows.length : null, min: RANKING_DAILY_MIN_ROWS });
+    }
+    const json = JSON.stringify(body);
+    const bytes = Buffer.byteLength(json, 'utf8');
+    if (bytes > RANKING_DAILY_MAX_BYTES) return res.status(413).json({ error: 'too large', bytes: bytes, max: RANKING_DAILY_MAX_BYTES });
+    try {
+      const prev = await readRankingDaily();
+      if (prev && typeof prev.date === 'string' && prev.date > body.date) {
+        return res.status(409).json({ error: 'older than saved', saved: prev.date, got: body.date });
+      }
+      await redis.set(RANKING_DAILY_KEY, json, { ex: RANKING_DAILY_TTL });
+      return res.status(200).json({ ok: true, date: body.date, rows: body.rows.length, bytes: bytes });
+    } catch (e) {
+      return res.status(500).json({ error: 'save failed: ' + e.message });
+    }
+  }
+  if (req.method === 'GET') {
+    try {
+      const v = await readRankingDaily();
+      if (!v) return res.status(200).json(null);
+      return res.status(200).json({ date: v.date || null, builtAt: v.builtAt || null, count: Array.isArray(v.rows) ? v.rows.length : 0, source: v.source || null });
+    } catch (e) {
+      return res.status(500).json({ error: 'load failed: ' + e.message });
+    }
+  }
+  return res.status(405).json({ error: 'method not allowed' });
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
@@ -298,6 +352,7 @@ export default async function handler(req, res) {
   if (resource === 'scan-result') return handleScanResult(req, res);
   if (resource === 'tachibana-quotes') return handleTachibanaQuotes(req, res);
   if (resource === 'review-result') return handleReviewResult(req, res);
+  if (resource === 'ranking-daily') return handleRankingDaily(req, res);
 
   // ここから下はデバイス間同期処理
   const { userId } = req.query;
@@ -307,13 +362,16 @@ export default async function handler(req, res) {
 
   if (req.method === 'POST') {
     try {
-      const { favs, scoreHist, groups, groupNames, appTrades, personalTrades, forecasts, lastSectors } = readBody(req);
-      // last_sectors（前回スキャンした業種）はサーバー側スキャンの銘柄リスト組み立てにも使う。
-      // 未送信（undefined）の場合は保存済みの値をそのまま残す＝古いアプリからのPOSTで消さない
+      const { favs, scoreHist, groups, groupNames, appTrades, personalTrades, forecasts, lastSectors, scanSectors } = readBody(req);
+      // last_sectors（手元で前回スキャンした業種）と scanSectors（自動スキャン専用の業種。空＝指定なし（全市場））は、
+      // 未送信（undefined）の場合は保存済みの値をそのまま残す＝古いアプリからのPOSTで消さない。
+      // 自動スキャンの銘柄リストの組み立て（_scan.js）が見るのは scanSectors だけ
       let nextSectors = Array.isArray(lastSectors) ? lastSectors : null;
-      if (nextSectors === null) {
+      let nextScanSectors = Array.isArray(scanSectors) ? scanSectors : undefined;
+      if (nextSectors === null || nextScanSectors === undefined) {
         const prev = unpackFromRedis(await redis.get(key));
-        nextSectors = (prev && Array.isArray(prev.lastSectors)) ? prev.lastSectors : [];
+        if (nextSectors === null) nextSectors = (prev && Array.isArray(prev.lastSectors)) ? prev.lastSectors : [];
+        if (nextScanSectors === undefined && prev && Array.isArray(prev.scanSectors)) nextScanSectors = prev.scanSectors;
       }
       await redis.set(key, packForRedis({
         favs: favs || [],
@@ -324,6 +382,8 @@ export default async function handler(req, res) {
         personalTrades: personalTrades || [],
         forecasts: forecasts || [],
         lastSectors: nextSectors,
+        // 一度も設定されていなければ項目ごと持たない（GET では null を返し、アプリは端末の値を変えない）
+        ...(nextScanSectors !== undefined ? { scanSectors: nextScanSectors } : {}),
       }), { ex: TTL });
       return res.status(200).json({ ok: true });
     } catch (e) {
@@ -337,7 +397,7 @@ export default async function handler(req, res) {
       const data = await redis.get(key);
       const parsed = unpackFromRedis(data);
       if (!parsed) {
-        return res.status(200).json({ found: false, favs: [], scoreHist: {}, groups: {}, groupNames: {}, appTrades: [], personalTrades: [], forecasts: [], lastSectors: [] });
+        return res.status(200).json({ found: false, favs: [], scoreHist: {}, groups: {}, groupNames: {}, appTrades: [], personalTrades: [], forecasts: [], lastSectors: [], scanSectors: null });
       }
       await redis.expire(key, TTL);
       return res.status(200).json({
@@ -350,6 +410,7 @@ export default async function handler(req, res) {
         personalTrades: parsed.personalTrades || [],
         forecasts: parsed.forecasts || [],
         lastSectors: parsed.lastSectors || [],
+        scanSectors: Array.isArray(parsed.scanSectors) ? parsed.scanSectors : null,
       });
     } catch (e) {
       return res.status(500).json({ error: 'load failed: ' + e.message });

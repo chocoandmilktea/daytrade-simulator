@@ -7,6 +7,8 @@
 //
 // ※業種コードでの絞り込みは、ranking.js経由で取得する立花証券の銘柄マスタ
 //   （東証33業種分類）をそのまま利用している。J-Quantsへの依存はなくなった。
+//   立花が取れないときは日足（ranking:daily。業種は JPX の33業種区分で、立花と同じ名前）で絞り込む。
+//   ?basis=daily は ranking.js と同じく日足だけを使う指定（寄り前の 8:50 の枠）
 
 import {
   isVolumeAboveAvg,
@@ -30,18 +32,25 @@ export default async function handler(req, res) {
     // ユーザーが業種を明示指定した場合（業種一覧選択／前回の業種）はAI選定(web_search)を丸ごとスキップ
     const manualSectors = parseManualSectors(req);
     const sectors = manualSectors || await getPromisingSectors(req);
+    const basis = req.query && req.query.basis === "daily" ? "daily" : null;
 
     if (!sectors.length) {
-      const fallback = await getPlainJPRanking(req);
-      return res.status(200).json({ market: "jp", mode: "fallback", sectors: [], stocks: fallback });
+      const fallback = await getPlainJPRanking(req, basis);
+      return res.status(200).json({ market: "jp", mode: "fallback", sectors: [], stocks: fallback.stocks || [], source: fallback.source || null, dataDate: fallback.dataDate || null });
     }
 
-    const stocks = await getSectorRanking(req, sectors);
+    const ranked = await getSectorRanking(req, sectors, { basis: basis });
     return res.status(200).json({
       market: "jp",
       mode: manualSectors ? "manual" : "sector",
       sectors: sectors.map(function(s) { return { name: s.name, reason: s.reason }; }),
-      stocks: stocks,
+      stocks: ranked.stocks,
+      // source・dataDate は ranking.js と同じ。sectorTotal は業種内の銘柄数（値のあるもの）、
+      // wholeSector は出来高上位の枠に業種内の全銘柄が入った＝日ごとに顔ぶれが入れ替わらないこと
+      source: ranked.source,
+      dataDate: ranked.dataDate,
+      sectorTotal: ranked.sectorTotal,
+      wholeSector: ranked.sectorTotal <= SECTOR_VOLUME_TOP,
     });
   } catch (e) {
     return res.status(500).json({ error: e.message });
@@ -122,24 +131,27 @@ function getJSTDateLabel() {
 // 業種名はranking.js経由で取得する立花証券の銘柄マスタ（bar.Sector）にそのまま
 // 入っているため、以前のような専用マスタ取得は不要になった
 
-async function getSectorRanking(req, sectors) {
+const SECTOR_VOLUME_TOP = 50; // 業種内の出来高上位の件数
+
+async function getSectorRanking(req, sectors, opts) {
   const dateStr = getTargetBusinessDay();
   const sectorNames = sectors.map(function(s) { return s.name; });
 
   const [names, barsResult] = await Promise.all([
     fetchNameMap(req),
-    fetchDailyBarsWithFallback(dateStr),
+    fetchDailyBarsWithFallback(dateStr, opts),
   ]);
 
   const bars = barsResult.bars.filter(function(bar) {
     return sectorNames.includes(bar.Sector);
   });
+  const meta = { source: barsResult.source, dataDate: barsResult.dataDate, sectorTotal: bars.length };
 
-  if (!bars.length) return [];
+  if (!bars.length) return Object.assign({ stocks: [] }, meta);
 
   const byVolume = bars.slice()
     .sort(function(a, b) { return (b.Vo || 0) - (a.Vo || 0); })
-    .slice(0, 50)
+    .slice(0, SECTOR_VOLUME_TOP)
     .map(function(bar) { return mapJPBar(bar, names); });
 
   const allVols = bars.map(function(b) { return b.Vo || 0; }).sort(function(a, b) { return a - b; });
@@ -151,16 +163,16 @@ async function getSectorRanking(req, sectors) {
     .slice(0, 20)
     .map(function(bar) { return mapJPBar(bar, names); });
 
-  return mergeHybrid(byVolume, byChange);
+  return Object.assign({ stocks: mergeHybrid(byVolume, byChange) }, meta);
 }
 
 // ── フォールバック：AIが有効なセクターを返せなかった場合の通常ランキング ─────
 // ranking.js の /api/ranking?market=jp をそのまま呼び出す（ロジック二重実装を回避）
-async function getPlainJPRanking(req) {
+// 戻り値は /api/ranking の応答そのもの（stocks・source・dataDate）
+async function getPlainJPRanking(req, basis) {
   const host = req.headers.host || "daytrade-simulator.vercel.app";
   const protocol = host.includes("localhost") ? "http" : "https";
-  const r = await fetch(`${protocol}://${host}/api/ranking?market=jp`, { signal: AbortSignal.timeout(15000) });
+  const r = await fetch(`${protocol}://${host}/api/ranking?market=jp` + (basis === "daily" ? "&basis=daily" : ""), { signal: AbortSignal.timeout(15000) });
   if (!r.ok) throw new Error("ranking api: " + r.status);
-  const json = await r.json();
-  return json.stocks || [];
+  return await r.json();
 }
