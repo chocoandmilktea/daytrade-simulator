@@ -19,11 +19,12 @@ export function calcEMA(arr,p){var k=2/(p+1),out=[arr[0]];for(var i=1;i<arr.leng
 export function calcMACD(arr){var e12=calcEMA(arr,12),e26=calcEMA(arr,26),ml=e12.map(function(v,i){return v-e26[i];}),sig=calcEMA(ml,9);return ml.map(function(v,i){return{hist:v-sig[i]};});}
 // RSI（相対力指数。直近14回分の値動き（足15本）の値上がり幅と値下がり幅の比から、買われすぎ・売られすぎを0〜100で表す）
 // 戻り値は arr と同じ並び。最初の14本は計算に必要な本数が足りないため null。
-// arr が15本に満たないときも、15本目の位置に見かけ上の値が1つ入る（従来どおりの挙動）。
-// 足りない足との差は NaN になって下げ幅の側に入り、下の 1e-9 の代用で数値に戻るため、
-// 一度でも値上がりがあればほぼ100、無ければ0になる。
+// arr が15本（MIN_SCORE_BARS）に満たないときは、入力と同じ長さの null だけの配列を返す
+// （以前は入力より長い15個の配列になり、15番目に見かけ上の値（横ばい・下げだけなら0、
+// 一度でも上げがあればほぼ100）が入っていた）。
 export function calcRSI(arr){
   var period=14,out=[];
+  if(arr.length<period+1)return arr.map(function(){return null;});
   for(var x=0;x<period;x++)out.push(null);
   // 最初の平均：先頭15本（14回分の値動き）を、上げ幅と下げ幅に分けて単純平均する
   var avgGain=0,avgLoss=0;
@@ -52,6 +53,13 @@ export function calcRSI(arr){
 function rsiFromAverages(avgGain,avgLoss){
   if(avgGain===0&&avgLoss===0)return 50;
   return 100-100/(1+avgGain/(avgLoss||1e-9));
+}
+// スコアの計算に必要な足の最少本数。RSI（14回分の値動き＝足15本）が出せる本数にしている。
+// これより少ない銘柄（上場初日の早い枠など）はスコアを付けず、自動スキャンでは
+// 「失敗」ではなく「データ不足で対象外」として扱う（api/_scan.js の runScanBatch）
+export var MIN_SCORE_BARS=15;
+export function hasEnoughBarsForScore(pd){
+  return !!(pd&&pd.closes&&pd.closes.length>=MIN_SCORE_BARS);
 }
 export function calcBoll(arr){var p=20,k=2;return arr.map(function(_,i){if(i<p-1)return null;var bl=arr.slice(i-p+1,i+1),m=bl.reduce(function(a,b){return a+b;})/p,sd=Math.sqrt(bl.reduce(function(a,b){return a+(b-m)*(b-m);},0)/p);return{upper:m+k*sd,lower:m-k*sd};});}
 export function calcStoch(closes,highs,lows){var p=14;return closes.map(function(_,i){if(i<p-1)return null;var hi=Math.max.apply(null,highs.slice(i-p+1,i+1)),lo=Math.min.apply(null,lows.slice(i-p+1,i+1));if(lo===hi)return 50;return((closes[i]-lo)/(hi-lo))*100;});}
@@ -385,6 +393,8 @@ export function analyzeStock(stock,pd,vixVal,opts){
   opts=opts||{};
   var signalStats=opts.signalStats||{};                                   // 実績による重み補正（未指定＝補正なし）
   var resolveEventDate=opts.resolveEventDate||passThroughEventDate;       // 決算日・権利落ち日のローカル記憶
+  // 足が足りないと RSI が出せず、下の rsiVal.toFixed で原因のわかりにくい例外になるため、先に止める
+  if(!hasEnoughBarsForScore(pd))throw new Error("データ不足（足"+((pd&&pd.closes)?pd.closes.length:0)+"本・"+MIN_SCORE_BARS+"本以上必要）");
   var closes=pd.closes.slice(),highs=pd.highs.slice(),lows=pd.lows.slice();
   var volumes=pd.volumes?pd.volumes.slice():[];
   var n=closes.length-1;

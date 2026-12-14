@@ -25,7 +25,7 @@
 import { Redis } from "@upstash/redis";
 import { gunzipSync } from "zlib";
 import { fetchStockPayload, fetchTachibanaQuotes } from "./stock.js";
-import { analyzeStock } from "../src/lib/analyze.js";
+import { analyzeStock, hasEnoughBarsForScore, MIN_SCORE_BARS } from "../src/lib/analyze.js";
 import { calcMarketState, isTachibanaQuoteTime, toTachibanaQuoteSet, marketBadge } from "../src/lib/marketState.js";
 
 const redis = Redis.fromEnv();
@@ -443,7 +443,7 @@ export async function runScanBatch(opts) {
         return { error: "universe empty" };
       }
       return {
-        done: 0, total: ready.length, nextOffset: 0, requested: 0, failed: [],
+        done: 0, total: ready.length, nextOffset: 0, requested: 0, failed: [], insufficient: [],
         session: session, stored: 0, elapsedMs: Date.now() - startedAt,
         built: built || { saved: false },
       };
@@ -490,6 +490,7 @@ export async function runScanBatch(opts) {
 
   var rows = [];
   var failed = [];
+  var insufficient = [];
   for (var i = 0; i < batch.length; i++) {
     // Yahooの429対策。1件目の前には入れない（10秒の枠を無駄に消費しないため）
     if (i > 0) await sleep(WAIT_MS);
@@ -497,6 +498,13 @@ export async function runScanBatch(opts) {
     try {
       var payload = await fetchStockPayload(stock.ticker);
       var pd = toPriceData(payload);
+      // 足が MIN_SCORE_BARS（15本）に満たない銘柄（上場初日の早い枠など）は RSI が出せずスコアを付けられない。
+      // 取得や計算の不具合ではないため「失敗」には数えず、「データ不足で対象外」として分けて返す。結果には保存しない
+      if (!hasEnoughBarsForScore(pd)) {
+        insufficient.push(stock.ticker);
+        console.log("[scan] " + stock.ticker + " データ不足で対象外（足" + pd.closes.length + "本・" + MIN_SCORE_BARS + "本以上必要）");
+        continue;
+      }
       // signalStats を渡さない＝実績による重み補正なし（係数1.0）。
       // scoreHist / intradayHist も localStorage 由来なのでサーバーでは空のまま。
       var s = analyzeStock(stock, pd, null, {});
@@ -560,6 +568,7 @@ export async function runScanBatch(opts) {
     elapsedMs: Date.now() - startedAt,
     requested: batch.length,       // 今回処理を試みた件数
     failed: failed,                // 取得・計算に失敗してスキップした銘柄
+    insufficient: insufficient,    // 足が15本未満でスコアを付けられず、対象外にした銘柄（失敗には含めない）
     session: session,
     stored: stored,                // マージ後にキーへ入っている総件数
   };
