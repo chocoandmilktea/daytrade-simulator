@@ -204,7 +204,7 @@ async function fetchJsonWithin(url, deadline) {
   return await res.json();
 }
 
-// 同期された last_sectors を /api/sector に渡せる形に整える（sector.js 側と同じく最大3件）
+// 同期された scanSectors を /api/sector に渡せる形に整える（sector.js 側と同じく最大3件）
 function normalizeSectors(raw) {
   if (!Array.isArray(raw)) return [];
   return raw
@@ -278,7 +278,7 @@ async function buildAndSaveUniverse(opts) {
   var deadline = Date.now() + BUILD_BUDGET_MS;
   var base = apiBase(o.host);
 
-  // 同期データ（お気に入り・トレード・前回の業種）。読めなくてもランキングだけで続行する
+  // 同期データ（お気に入り・トレード・自動スキャンの業種）。読めなくてもランキングだけで続行する
   var sync = null;
   if (!SYNC_USER_ID) {
     console.warn("[scan-universe] SCAN_SYNC_USER_ID が未設定です。お気に入り・トレード中銘柄は追加されません");

@@ -324,8 +324,9 @@ var TACHIBANA_QUOTE_API="https://daytrade-simulator.vercel.app/api/sync?resource
 // ── サーバー側スキャン用の銘柄リストについて ──────────────────────────────
 // 以前はここから api/sync?resource=scan-universe へ銘柄リストをPOSTしていたが、
 // 無認証の書き込み口だったため廃止した。現在はサーバー（api/_scan.js の
-// buildUniverse）が、同期データの last_sectors とお気に入り・トレード中銘柄を使って
-// 自分で組み立てる。アプリ側は last_sectors を同期に含めるだけでよい。
+// buildUniverse）が、同期データの scanSectors（自動スキャン専用の業種。空＝全市場）とお気に入り・
+// トレード中銘柄を使って自分で組み立てる。アプリ側は scan_sectors を同期に含めるだけでよい。
+// 手元の検索の「前回の業種」（last_sectors）は自動スキャンには使わない
 
 // ── 東証33業種コード（業種名 → 4桁コード）─────────────────────────────
 // ニュースに出てきた業種にコードを添えて表示する用途と、業種まとめ登録の表示に使う
@@ -5575,6 +5576,18 @@ function IndexPanel(){
   );
 }
 
+// 自動スキャン専用の業種（端末の控え）。配列＝設定済み（空は指定なし＝全市場）、null＝一度も設定していない
+function loadScanSectors(){
+  try{var v=JSON.parse(localStorage.getItem("scan_sectors")||"null");return Array.isArray(v)?v:null;}catch(e){return null;}
+}
+// list が null なら控えを消す（未設定に戻す）
+function saveScanSectors(list){
+  try{
+    if(Array.isArray(list))localStorage.setItem("scan_sectors",JSON.stringify(list));
+    else localStorage.removeItem("scan_sectors");
+  }catch(e){}
+}
+
 // 合言葉＋PINから、常に同じデバイスIDを作り出す（サーバーには合言葉自体を送らない）
 async function deriveUserId(word,pin){
   var text=(word||"").trim()+":"+(pin||"").trim();
@@ -5639,6 +5652,8 @@ function SyncPanel(p){
     if(data.personalTrades){saveTrades("personal",data.personalTrades);p.setPersonalTrades(data.personalTrades);}
     if(data.scoreHist)applyServerScoreHist(data.scoreHist); // 日付単位で混ぜる（起動時の読み込みと同じ）
     if(data.lastSectors&&data.lastSectors.length){try{localStorage.setItem("last_sectors",JSON.stringify(data.lastSectors));}catch(e){}}
+    // 自動スキャンの業種は切替先のものに合わせる。未設定（null）なら端末の値を消す（前のIDの設定を切替先へ送らないため）
+    p.applyScanSectors(Array.isArray(data.scanSectors)?data.scanSectors:null);
     try{localStorage.setItem("daytrade_uid",id);}catch(e){}
     if(setUserId)setUserId(id);
   }
@@ -5682,6 +5697,7 @@ function SyncPanel(p){
   var favCount=(function(){try{return JSON.parse(localStorage.getItem("fav_tickers")||"[]").length;}catch(e){return 0;}})();
   var tradeCount=(function(){try{return loadTrades("personal").length;}catch(e){return 0;}})();
   var loginReady=word.trim()&&pin.trim();
+  var scanSectors=p.scanSectors||[];
   return(
     <div>
       <div style={{background:"#071428",border:"1px solid #0f2040",borderRadius:10,padding:"14px 16px",marginBottom:14}}>
@@ -5700,6 +5716,16 @@ function SyncPanel(p){
         <button onClick={function(){pushSyncNow("手動送信");}} style={{marginTop:8,background:"#0a1828",border:"1px solid #1e4070",borderRadius:6,color:"#b8cce0",padding:"6px 12px",fontSize:12,fontWeight:700,cursor:"pointer"}}>
           今すぐ送信
         </button>
+      </div>
+      <div style={{background:"#071428",border:"1px solid #0f2040",borderRadius:10,padding:"14px 16px",marginBottom:14}}>
+        <div style={{fontSize:14,fontWeight:700,color:"#e0f0ff",marginBottom:4}}>🤖 自動スキャンの業種</div>
+        <div style={{fontSize:12,color:"#4a7090",marginBottom:10}}>サーバーが決まった時刻に行うスキャンの対象です。手元のスキャンで選ぶ業種とは別で、お気に入りとトレード中の銘柄は必ず入ります</div>
+        <div style={{fontSize:13,fontWeight:700,color:"#b8cce0",marginBottom:10}}>{"今の設定："+(scanSectors.length?scanSectors.join("・"):"指定なし（全市場）")}</div>
+        <div style={{display:"flex",gap:8}}>
+          <button onClick={function(){p.changeScanSectors([]);}} disabled={!p.syncLoaded||!scanSectors.length} style={{flex:1,background:"#0a1828",border:"1px solid #1e4070",borderRadius:8,color:p.syncLoaded&&scanSectors.length?"#b8cce0":"#2a4060",padding:"10px",fontSize:13,fontWeight:700,cursor:p.syncLoaded&&scanSectors.length?"pointer":"not-allowed"}}>指定なしに戻す</button>
+          <button onClick={p.openScanSectorPicker} disabled={!p.syncLoaded} style={{flex:1,background:"#0a1828",border:"1px solid #1e4070",borderRadius:8,color:p.syncLoaded?"#b8cce0":"#2a4060",padding:"10px",fontSize:13,fontWeight:700,cursor:p.syncLoaded?"pointer":"not-allowed"}}>業種を選ぶ</button>
+        </div>
+        <div style={{fontSize:11,color:"#2a6060",marginTop:8}}>※ 次の枠（8:50・9:30・11:00・13:00・15:00）から反映されます。銘柄の少ない業種だけにすると、毎日同じ顔ぶれになることがあります</div>
       </div>
       <div style={{background:"#071428",border:"1px solid #0f2040",borderRadius:10,padding:"14px 16px",marginBottom:14}}>
         <div style={{fontSize:14,fontWeight:700,color:"#e0f0ff",marginBottom:10}}>🔗 デバイスID（上級者向け）</div>
@@ -6520,6 +6546,18 @@ export default function App(){
       return prev.concat([name]);
     });
   }
+  // 業種一覧は「手元のスキャン」と「自動スキャンの業種」の両方で使う。pickerForAuto が true なら自動スキャンの設定として閉じる
+  var pickerForAutoS=useState(false);var pickerForAuto=pickerForAutoS[0],setPickerForAuto=pickerForAutoS[1];
+  var scanSectorsS=useState(loadScanSectors);var scanSectors=scanSectorsS[0],setScanSectors=scanSectorsS[1];
+  function applyScanSectors(list){saveScanSectors(list);setScanSectors(list);} // サーバーから受け取った値を端末に写すだけ（送らない）
+  function changeScanSectors(list){applyScanSectors(list);pushSyncNow("自動スキャンの業種の変更");}
+  function openManualPicker(){setPickerForAuto(false);setPickedSectors([]);setSectorPickerOpen(true);}
+  function openScanSectorPicker(){setPickerForAuto(true);setPickedSectors(scanSectors||[]);setSectorPickerOpen(true);}
+  function confirmScanSectors(){
+    if(!pickedSectors.length)return;
+    setSectorPickerOpen(false);
+    changeScanSectors(pickedSectors);
+  }
   function startOmakase(){setStartMode("omakase");scan();}
   function confirmManualSectors(){
     if(!pickedSectors.length)return;
@@ -6560,8 +6598,8 @@ export default function App(){
     // 送る中身の作成で例外が出ても呼び出し元へ投げず、理由を記録して止める
     var body;
     try{
-      // last_sectors はサーバー側スキャンが銘柄リストを組み立てる材料にもなるため同期する。
-      // 未保存（1度もスキャンしていない端末）のときは項目ごと送らない＝他端末の値を消さない
+      // last_sectors（前回の業種）は端末間で揃えるため、scan_sectors（自動スキャンの業種）はサーバー側スキャンが
+      // 銘柄リストを組み立てる材料になるため同期する。どちらも未保存のときは項目ごと送らない＝他端末の値を消さない
       var lastSectors=(function(){try{var v=localStorage.getItem("last_sectors");return v?JSON.parse(v):null;}catch(e){return null;}})();
       var payload={
         favs:nextFavs,
@@ -6572,6 +6610,8 @@ export default function App(){
         personalTrades:nextPersonalTrades!==undefined?nextPersonalTrades:personalTrades
       };
       if(Array.isArray(lastSectors))payload.lastSectors=lastSectors;
+      var autoSectors=loadScanSectors();
+      if(autoSectors)payload.scanSectors=autoSectors;
       body=JSON.stringify(payload);
     }catch(e){recordSyncTry(why,"送る中身の作成で失敗（"+syncErrText(e)+"）",true);return;}
     recordSyncTry(why,"送信中（約"+Math.max(1,Math.round(body.length/1024))+"KB）",false);
@@ -6849,7 +6889,7 @@ export default function App(){
         });
         await fillJPNames(universe); // 会社名がコードのままの銘柄に正式名称を補う
         // 場中の自動スキャン用の銘柄リストはサーバー側が自分で組み立てるため、
-        // ここから送信することはしない（同期した last_sectors・お気に入り・トレードを見る）
+        // ここから送信することはしない（同期した scan_sectors・お気に入り・トレードを見る）
         setProgress({done:0,total:universe.length,msg:null});
         // 実際の同時実行制御はSTOCK_QUEUE側で行うため、ここでは
         // 全銘柄分をまとめて呼び出すだけでよい（バッチ分割・待機は不要）
@@ -6868,7 +6908,7 @@ export default function App(){
         startDayNightFill(results); // 表示後に☀️日中型を裏で取得
         // スコア履歴を1銘柄でも保存した、または業種を保存したらサーバーへ送る。
         // 送らないと次に開いたとき控え（古い履歴）しかサーバーに無く、別端末へ届かない。
-        // 業種だけの更新（休場中のスキャン等）も、サーバー側の自動スキャンが使うため送る
+        // 業種だけの更新（休場中のスキャン等）も、「前回の業種」を別端末と揃えるため送る
         pushSyncAfterScan("通常スキャン",results,sectorsSaved);
       },function(next,max,err,wait){
         setProgress({done:0,total:0,msg:"⚠️ エラー: "+err.message+" — "+Math.round(wait/1000)+"秒後に再試行します("+next+"/"+max+")"});
@@ -7038,7 +7078,8 @@ export default function App(){
         if(data.personalTrades){saveTrades("personal",data.personalTrades);setPersonalTrades(data.personalTrades);}
         // 置き換えではなく日付単位で混ぜる（送っていない間の端末の記録を消さないため）
         if(data.scoreHist)applyServerScoreHist(data.scoreHist);
-        // 「前回の業種」も端末間で揃える（サーバー側スキャンが見ている値と一致させるため）
+        // 「前回の業種」と「自動スキャンの業種」も端末間で揃える（自動スキャンの業種は未設定（null）なら端末の値を変えない）
+        if(Array.isArray(data.scanSectors))applyScanSectors(data.scanSectors);
         if(data.lastSectors&&data.lastSectors.length){try{localStorage.setItem("last_sectors",JSON.stringify(data.lastSectors));}catch(e){}}
         recordSyncLoad(loadStatus>=200&&loadStatus<300?"成功":"失敗（HTTP "+loadStatus+"）",!(loadStatus>=200&&loadStatus<300));
         syncLoadOkRef.current=loadStatus>=200&&loadStatus<300;
@@ -7059,7 +7100,7 @@ export default function App(){
   var sectorPickerModal=sectorPickerOpen&&createPortal(
     <div onClick={function(e){if(e.target===e.currentTarget)setSectorPickerOpen(false);}} style={{position:"fixed",top:0,left:0,right:0,bottom:0,background:"rgba(0,0,0,0.6)",zIndex:200,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
       <div style={{background:"#071428",border:"1px solid #1e3050",borderRadius:10,padding:16,width:"100%",maxWidth:520,maxHeight:"80vh",display:"flex",flexDirection:"column",color:"#b8cce0"}}>
-        <div style={{fontSize:13,fontWeight:800,color:"#e0f0ff",marginBottom:8}}>業種を選択（{pickedSectors.length}/3）</div>
+        <div style={{fontSize:13,fontWeight:800,color:"#e0f0ff",marginBottom:8}}>{pickerForAuto?"自動スキャンの業種を選択":"業種を選択"}（{pickedSectors.length}/3）</div>
         <div style={{overflowY:"auto",marginBottom:10}}>
           {SECTOR_STYLE_GROUPS.map(function(g){
             var key=g[0],label=g[1];
@@ -7084,7 +7125,7 @@ export default function App(){
         </div>
         <div style={{display:"flex",gap:8}}>
           <button onClick={function(){setSectorPickerOpen(false);}} style={{flex:1,padding:"10px 0",background:"transparent",border:"1px solid #2a4060",borderRadius:8,color:"#4a7090",fontSize:12,cursor:"pointer",fontFamily:"monospace"}}>キャンセル</button>
-          <button onClick={confirmManualSectors} disabled={!pickedSectors.length} style={{flex:1,padding:"10px 0",background:pickedSectors.length?"#0ea5e9":"#1e3050",border:"none",borderRadius:8,color:"#fff",fontSize:12,fontWeight:700,cursor:pickedSectors.length?"pointer":"default",fontFamily:"monospace"}}>この業種で読み込む</button>
+          <button onClick={pickerForAuto?confirmScanSectors:confirmManualSectors} disabled={!pickedSectors.length} style={{flex:1,padding:"10px 0",background:pickedSectors.length?"#0ea5e9":"#1e3050",border:"none",borderRadius:8,color:"#fff",fontSize:12,fontWeight:700,cursor:pickedSectors.length?"pointer":"default",fontFamily:"monospace"}}>{pickerForAuto?"この業種にする":"この業種で読み込む"}</button>
         </div>
       </div>
     </div>,
@@ -7097,7 +7138,7 @@ export default function App(){
       <div style={{background:"#071428",border:"1px solid #1e3050",borderRadius:10,padding:16,width:"100%",maxWidth:320,display:"flex",flexDirection:"column",gap:8,color:"#b8cce0"}}>
         <div style={{fontSize:13,fontWeight:800,color:"#e0f0ff",marginBottom:4}}>🔄 再スキャン方法を選択</div>
         <button onClick={function(){setRescanMenuOpen(false);startOmakase();}} style={{padding:"12px 10px",background:"#0ea5e9",border:"none",borderRadius:8,color:"#fff",fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:"monospace"}}>🤖 おまかせ（AIがトレンド業種を選定）</button>
-        <button onClick={function(){setRescanMenuOpen(false);setPickedSectors([]);setSectorPickerOpen(true);}} style={{padding:"12px 10px",background:"#050f20",border:"1px solid #1e3050",borderRadius:8,color:"#b8cce0",fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:"monospace"}}>📋 業種コード一覧から選ぶ</button>
+        <button onClick={function(){setRescanMenuOpen(false);openManualPicker();}} style={{padding:"12px 10px",background:"#050f20",border:"1px solid #1e3050",borderRadius:8,color:"#b8cce0",fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:"monospace"}}>📋 業種コード一覧から選ぶ</button>
         <button onClick={function(){setRescanMenuOpen(false);reloadCurrentUniverse();}} style={{padding:"12px 10px",background:"#050f20",border:"1px solid #1e3050",borderRadius:8,color:"#b8cce0",fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:"monospace"}}>🔁 今の銘柄でリロード</button>
         <button onClick={function(){setRescanMenuOpen(false);scanFavsOnly();}} style={{padding:"12px 10px",background:"#050f20",border:"1px solid #1e3050",borderRadius:8,color:"#fbbf24",fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:"monospace"}}>⭐ お気に入りのみスキャン</button>
         <button onClick={function(){setRescanMenuOpen(false);setBulkOpen(true);}} style={{padding:"12px 10px",background:"#050f20",border:"1px solid #1e3050",borderRadius:8,color:"#7dd3fc",fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:"monospace"}}>🏭 業種まとめ登録（上位50をお気に入りへ）</button>
@@ -7174,7 +7215,7 @@ export default function App(){
         <button onClick={startOmakase} style={{width:260,padding:"14px 12px",background:"#0ea5e9",border:"none",borderRadius:8,color:"#fff",fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:"monospace"}}>
           🤖 おまかせ（AIがトレンド業種を選定）
         </button>
-        <button onClick={function(){setPickedSectors([]);setSectorPickerOpen(true);}} style={{width:260,padding:"14px 12px",background:"#050f20",border:"1px solid #1e3050",borderRadius:8,color:"#b8cce0",fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:"monospace"}}>
+        <button onClick={openManualPicker} style={{width:260,padding:"14px 12px",background:"#050f20",border:"1px solid #1e3050",borderRadius:8,color:"#b8cce0",fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:"monospace"}}>
           📋 業種コード一覧から選ぶ（最大3業種）
         </button>
         <button onClick={startLastSectors} style={{width:260,padding:"14px 12px",background:"#050f20",border:"1px solid #1e3050",borderRadius:8,color:"#b8cce0",fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:"monospace"}}>
@@ -7227,7 +7268,7 @@ export default function App(){
           {activeTab==="market"&&<MarketPredictionPanel stocks={stocks} vix={vix} predictionResult={predictionResult} setPredictionResult={setPredictionResult} predictionLoading={predictionLoading} setPredictionLoading={setPredictionLoading} favs={favs} toggleFav={toggleFav}/>}
           {activeTab==="news"&&<NewsPanel/>}
           {activeTab==="event"&&<EventPanel stocks={stocks}/>}
-          {activeTab==="sync"&&<SyncPanel userId={userId} setUserId={setUserId} syncApi={SYNC_API} favs={favs} favGroups={favGroups} groupNames={groupNames} personalTrades={personalTrades} syncToServer={syncToServer} setFavs={setFavs} setFavGroups={setFavGroups} setGroupNames={setGroupNames} setPersonalTrades={setPersonalTrades} scan={scan}/>}
+          {activeTab==="sync"&&<SyncPanel userId={userId} setUserId={setUserId} syncApi={SYNC_API} favs={favs} favGroups={favGroups} groupNames={groupNames} personalTrades={personalTrades} syncToServer={syncToServer} setFavs={setFavs} setFavGroups={setFavGroups} setGroupNames={setGroupNames} setPersonalTrades={setPersonalTrades} scan={scan} syncLoaded={syncLoaded} scanSectors={scanSectors} applyScanSectors={applyScanSectors} changeScanSectors={changeScanSectors} openScanSectorPicker={openScanSectorPicker}/>}
           {activeTab==="guide"&&<GuidePanel/>}
         </div>
       </div>

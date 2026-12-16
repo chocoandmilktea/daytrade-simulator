@@ -46,6 +46,5 @@ export function isDailyFresh(dataDate, scanDate) {
 // 寄り前の枠か（8:50、旧名 8:30）。寄り前は立花の出来高が全銘柄0で、ランキングが銘柄コード順になるため、
 // この枠だけは立花が動いていても前日の日足でリストを組む
 export function isPreOpenSlot(slot) {
-  var n = Number(slot);
-  return isFinite(n) && String(slot).length === 4 && n < 900;
+  return /^\d{4}$/.test(String(slot)) && Number(slot) < 900;
 }

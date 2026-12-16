@@ -43,12 +43,12 @@
 
 - `src/App.js` … フロント全体（React）。UI・状態管理・全API呼び出し・スキャンのキュー制御。**スコア計算の本体は `src/lib/analyze.js` に分離済み**
 - `src/lib/analyze.js` … スコア計算本体（約1050行）。`src/App.js` と `api/_scan.js` の両方が import する共有モジュール。変更するとフロント表示だけでなく自動スキャンの保存スコアも同時に変わる
-- `api/ranking.js` … 出来高／値上がりランキング生成（日本株のみ・立花）。米国株ランキング（Yahooのスクリーナー）は削除済み
+- `api/ranking.js` … 出来高／値上がりランキング生成（日本株のみ）。元データは立花 → 取れなければ立花の控えと日足（`ranking:daily`）の新しい方。`?basis=daily` で日足だけを使う。選び方の判定は `src/lib/rankingSource.js`。米国株ランキング（Yahooのスクリーナー）は削除済み
 - `api/sector.js` … AI選定業種で絞ったランキング（`ranking.js` の関数を再利用）。キャッシュと分岐の扱いは「開発ルール・よくある落とし穴」の節を参照
 - `api/stock.js` … 個別銘柄の詳細（分足: Yahoo、財務指標/TOPIX: 立花）。内部は並列取得
 - `api/daily.js` … ミニチャート用の日足（直近3ヶ月・Yahoo）
 - `api/intraday.js` … 当日1分足（Yahoo）。銘柄選択時のみ呼ばれ、スキャン時は呼ばれない
-- `api/sync.js` … 同期・中継の総合窓口。`resource` パラメータで5種に分岐（詳細は後述）。TTL は用途ごとに4種類あるため、単一の値では表せない
+- `api/sync.js` … 同期・中継の総合窓口。`resource` パラメータで分岐（詳細は後述）。TTL は用途ごとに4種類あるため、単一の値では表せない
 - `api/ai.js` … Anthropic APIプロキシ（system prompt・web_search対応）
 - `api/news.js` … TDnet（適時開示）とYahooファイナンスの見出しを取得し、Anthropic APIで5カテゴリに要約する。**Web検索は使わず、取得した実データだけをAIに渡す**
 - `api/ipo.js` … 銘柄コード→会社名（立花・1時間キャッシュ）
@@ -80,7 +80,7 @@
 | `UPSTASH_REDIS_REST_URL` | 必須 | Upstash Redis の REST 接続先。`Redis.fromEnv()` が読む。未設定でも起動は継続し、Redis を使う経路が最初のアクセスで失敗する |
 | `UPSTASH_REDIS_REST_TOKEN` | 必須 | 同上のトークン。未設定時の挙動も同じ |
 | `TACHIBANA_RELAY_SECRET` | 必須 | `tachibana-server` との共有の合言葉。受信側は `api/sync.js` の `isAuthed()` で照合し、未設定だと認証が要る3経路（`tachibana-watch` の GET、`tachibana-quote` の POST、`scan-run` の POST）がすべて 401 になる。送信側は未設定でもヘッダを付けずに動く |
-| `TACHIBANA_RANKING_API` | 任意 | 立花の `ranking-data` の中継先URL。未設定なら例外になるが `withFallback` が Redis の前回成功データを返す |
+| `TACHIBANA_RANKING_API` | 任意 | 立花の `ranking-data` の中継先URL。未設定なら例外になるが、Redis の前回成功データ（`withFallbackDetail`）か日足（`ranking:daily`）の新しい方を使う |
 | `TACHIBANA_ISSUE_DETAIL_API` | 任意 | 立花の `issue-detail` の中継先URL。未設定時は `withFallback` が肩代わりする |
 | `TACHIBANA_TOPIX_API` | 任意 | 立花の `topix` の中継先URL。未設定時は `withFallback` が肩代わりする |
 | `TACHIBANA_NAMES_API` | 任意 | 立花の `names` の中継先URL。未設定時は `withFallback` が肩代わりする |
@@ -118,12 +118,12 @@ Vercelから立花APIを**直接叩かない**。`App.js → api/*.js → tachib
 - エンドポイントは4つ。**Vercel側キャッシュとサーバー側（tachibana-server）キャッシュは別物**なので混同しないこと:
   - `/topix` … 呼び出し元 `api/stock.js`（Vercel側キャッシュ: 1時間 / `TOPIX_TTL`）｜サーバー側キャッシュ: 未確認
   - `/issue-detail?code=XXXX` … 呼び出し元 `api/stock.js`（Vercel側キャッシュ: 1時間 / `ISSUE_DETAIL_TTL`）｜サーバー側キャッシュ: 未確認
-  - `/ranking-data` … 呼び出し元 `api/ranking.js`（Vercel側キャッシュ: なし。`withFallback` は失敗時フォールバックであってキャッシュではない）｜サーバー側キャッシュ: 3分（`tachibana-server` の `webapi.js`）
+  - `/ranking-data` … 呼び出し元 `api/ranking.js`（Vercel側キャッシュ: なし。`withFallbackDetail` は失敗時フォールバックであってキャッシュではない）｜サーバー側キャッシュ: 3分（`tachibana-server` の `webapi.js`）
   - `/names` … 呼び出し元 `api/ipo.js`（Vercel側キャッシュ: 1時間 / `CACHE_TTL`）｜サーバー側キャッシュ: 24時間（銘柄マスタ）。**Vercel側とサーバー側で保持時間が異なる**
   - これらはすべてモジュールスコープの変数（プロセス内メモリ）であり Redis ではない。Lambda コンテナが再利用されたときだけ効くため、実効ヒット率は記載の時間ほど高くない。唯一の例外は `api/stock.js` の決算日マップで、メモリ6時間 → Redis 24時間（`jpx:earnings-map`）の二段構え
 - URLは環境変数から読む（`TACHIBANA_RANKING_API` / `TACHIBANA_ISSUE_DETAIL_API` / `TACHIBANA_TOPIX_API` / `TACHIBANA_NAMES_API`）、認証はヘッダ `X-Relay-Secret`（`TACHIBANA_RELAY_SECRET`）
-- 立花APIの取得はすべて `withFallback(key, fn)`（`api/_fallbackCache.js`）で包み、`AbortSignal.timeout()` を付ける（8秒目安、一括取得系は15秒）。全4エンドポイントが対象
-  - 包んでいる … `api/stock.js`（`/topix`・`/issue-detail`）、`api/ranking.js`（`/ranking-data`）、`api/ipo.js`（`/names`）
+- 立花APIの取得はすべて `withFallback(key, fn)`（`api/_fallbackCache.js`）で包み、`AbortSignal.timeout()` を付ける（8秒目安。`/ranking-data` は、Vercel の10秒制限の中で日足に切り替える時間を残すため7秒）。全4エンドポイントが対象
+  - 包んでいる … `api/stock.js`（`/topix`・`/issue-detail`）、`api/ranking.js`（`/ranking-data`。控えを使ったかと保存時刻も返す `withFallbackDetail`）、`api/ipo.js`（`/names`）
   - 新しい取得処理を追加する場合も `withFallback` を使うこと
 - 毎日3:00〜8:30はシステムメンテナンスでAPIが落ちるが、`withFallback` がRedisの前回成功データ（3日保持）を返すため問い合わせ自体をスキップしない
 
@@ -164,7 +164,7 @@ Vercelから立花APIを**直接叩かない**。`App.js → api/*.js → tachib
   - `api/_scan.js` `mergeResults(key, rows)` … 本命。`scan:<date>:<slot>` を `get` → ticker 単位でマージ → `set` で書き戻す。同時実行すると後勝ちで片方のバッチ結果が丸ごと消える
   - `api/_scan.js` `runScanBatch()` の `offset === 0` のブロック … `UNIVERSE_BUILD_KEY` を `get` して比較してから `set` する check-then-act。同時実行すると両方が「組み立て回」と判定し `buildUniverse()` が二重に走る
   - **Vercel 側にロック機構は一切ない。** 壊れていないのは実装が安全だからではなく、呼び出し側の `tachibana-server/scanner.js` が `running` / `runningSlot` フラグで排他し、バッチを必ず前の応答を待ってから次を投げる直列呼び出しにしているため。この前提が崩れる変更（並列化、別クライアントからの `scan-run` 呼び出し）はデータ破壊に直結する
-  - 同種の read-modify-write は `api/sync.js` にもある。デバイス間同期の POST（`lastSectors` 未送信時に `user:<userId>` を `get` してから `set`）
+  - 同種の read-modify-write は `api/sync.js` にもある。デバイス間同期の POST（`lastSectors` か `scanSectors` が未送信のときに `user:<userId>` を `get` してから `set`）
 - 停滞検知あり: 同一 `offset` が3回連続で返った場合はループを中断する（`MAX_SAME_OFFSET = 3`）
 - スコアを付けずに飛ばす銘柄が2種類ある。どちらも `failed`（失敗）には数えず、結果（`scan:<date>:<slot>`）にも保存せず、銘柄リストからも外さない
   - データ不足（戻り値 `insufficient`）… 15分足が `MIN_SCORE_BARS`（15本）未満
@@ -177,7 +177,10 @@ Vercelから立花APIを**直接叩かない**。`App.js → api/*.js → tachib
   - 理由の説明コメント: `api/_scan.js:33-34`（本体がマークより先に失効すると「組み立て済み扱いなのに中身が空」になる）。※行番号は目安。`UNIVERSE_TTL` の定義の直上にあるコメントなので、ズレていたら `UNIVERSE_TTL` を grep して追うこと
 - マークの書き込みに失敗した場合は `buildUniverse` を呼ばずエラーを返し、呼び出し側のループを止める（空回り防止）
 - `userId` はリクエストから受け取らず、環境変数 `SCAN_SYNC_USER_ID` で固定
-- 業種絞り込みは同期データの `lastSectors` を参照し、無い場合は `/api/ranking` にフォールバックする
+- 業種絞り込みは同期データの `scanSectors`（自動スキャン専用。アプリの同期パネルの「自動スキャンの業種」で変える）を参照し、空・未設定なら指定なし（全市場）で `/api/ranking` を使う。手元の検索の「前回の業種」（`lastSectors`）は見ない
+- 8:50 の枠（9:00 より前の枠）は、立花が動いていても前日の日足だけで組む（`basis=daily`）。寄り前は立花の出来高が全銘柄0で、ランキングが銘柄コード順になるため
+- 日足は daytrade-data の `scripts/ranking-build.mjs` が平日の夕方と朝に送る前日（当日）の終値・出来高。日足で組んだ日は、場中でも1日同じ顔ぶれになる
+- 業種内の銘柄が50件以下だと毎日同じ顔ぶれになる。そのときは `scan:universe:meta` の `wholeSector` が `true` になり、ログにも出る
 
 ### 銘柄リストの組み立て
 
@@ -191,8 +194,9 @@ Vercelから立花APIを**直接叩かない**。`App.js → api/*.js → tachib
   - `buildUniverse()` … 組み立てた銘柄のうち日本株（`isJPEntry()`）が0件なら `saveUniverse()` を呼ばず、前回のリストを残す。戻り値は `saved: false` / `reason: "empty"`。ログは「`[scan-universe] 組み立て結果が0件のため保存しない（前回のリストを使う）`」で、ランキング・お気に入り・トレード中の件数が続く
   - `saveUniverse()` … 日本株が1件も無い `tickers` は拒否し、`ok: false` と理由を返す（`buildUniverse()` 以外の経路から空のリストが入るのを防ぐため）
   - 理由: 立花APIの停止中はランキングが空のまま成功扱いで返ることがあり、保存すると正常なリストを0件で上書きしてスキャンが止まる（2026-11-02 の 15:00 枠で `universe empty` になった）
-  - 注意: 判定は「日本株が0件か」だけ。ランキングが0件でもお気に入りやトレード中の日本株があれば、それだけのリストで上書きされる
-- **組み立てに失敗したら、前回のリストの期限を延ばす。** `buildUniverse()` が例外で終わった場合と、上の0件で保存しなかった場合に、`scan:universe` が残っていれば `redis.expire` で期限を `UNIVERSE_TTL`（7日）まで戻す。キーが無ければ何もしない
+  - 注意: 0件の判定は「日本株が0件か」だけ。ランキングが0件でもお気に入りやトレード中の日本株があれば、それだけのリストで上書きされる
+- **古い日足では組み直さない。** 日足の日付がスキャン日より `DAILY_MAX_AGE_DAYS`（7日、暦日）を超えて古いときは保存せず（`reason: "stale"`）、前回のリストの期限を延ばして使い続ける
+- **組み立てに失敗したら、前回のリストの期限を延ばす。** `buildUniverse()` が例外で終わった場合と、上の0件・古い日足で保存しなかった場合に、`scan:universe` が残っていれば `redis.expire` で期限を `UNIVERSE_TTL`（7日）まで戻す。キーが無ければ何もしない
   - 理由: API停止中は組み立てが毎回失敗するため、延ばさないと保存済みのリストが7日で消えてスキャンが止まる
   - 延長に失敗しても例外は握りつぶし、ログを1行出すだけにする（組み立て・スキャンを止めないため）。例外は延長のあと `runScanBatch()` へそのまま投げ直すため、`runScanBatch()` 側の扱い（「前回のリストで続行します」）は変わらない
   - ログは延長時「`[scan-universe] 前回のリストの期限を7日に延長（理由）`」、失敗時「`[scan-universe] 前回のリストの期限延長に失敗: …`」
@@ -214,6 +218,7 @@ Vercelから立花APIを**直接叩かない**。`App.js → api/*.js → tachib
 | `scan:universe:meta` | 7日 | `UNIVERSE_TTL` を流用（キー名は直書き） | `api/_scan.js` |
 | `scan:universe:built` | 3日 | `UNIVERSE_BUILD_TTL` | `api/_scan.js` |
 | `scan:<YYYY-MM-DD>:<slot>` | 30日 | `RESULT_TTL` | `api/_scan.js` |
+| `ranking:daily` | 5日 | `RANKING_DAILY_TTL`（キー名は `src/lib/rankingSource.js` の `RANKING_DAILY_KEY`） | `api/sync.js`（`resource=ranking-daily` の POST。daytrade-data からの全銘柄の日足の行。900KB超は 413） |
 | `review:result` | なし（上書き保存） | 定数なし（キー名は `REVIEW_RESULT_KEY`） | `api/sync.js`（`resource=review-result` の POST。daytrade-data からの札の答え合わせの結果。900KB超は 413） |
 
 - `scan:universe` と `scan:universe:meta` は同じ `UNIVERSE_TTL`（7日）だが、`scan:universe:built` だけは別定数 `UNIVERSE_BUILD_TTL`（3日）である。混同しないこと
@@ -247,9 +252,10 @@ Vercelから立花APIを**直接叩かない**。`App.js → api/*.js → tachib
 | `scan-run` | POST のみ | 定時スキャン1バッチの実行窓口。`_scan.js` を動的 import して `runScanBatch()` を呼ぶ（認証必須） |
 | `scan-result` | GET のみ | `date` 指定で全 slot の保存結果を `mget` してまとめて返す |
 | `review-result` | POST・GET | POST=札の答え合わせの結果を `review:result` に上書き保存（期限なし。`X-Relay-Secret` 必須。送り手は daytrade-data の review-judge）。GET=保存されている結果を返す（認証なし。無ければ null）。表示は `src/App.js` の `ReviewResultPanel` |
+| `ranking-daily` | POST・GET | POST=全銘柄の日足の行（立花の `/ranking-data` と同じ形）を `ranking:daily` に上書き保存（`X-Relay-Secret` 必須。1000行未満は 400、保存済みより古い日付は 409）。GET=行は返さず日付・件数だけ（認証なし。無ければ null。送り手が「もう送ったか」を見るため） |
 | （`resource` 無し・未知の値） | POST・GET | デバイス間同期にフォールバック。`userId` 必須。`user:<userId>` を読み書き（90日、GET時に延長） |
 
-- `resource` 無しのデバイス間同期は、`lastSectors` が送られてこなかった場合に**既存の値を維持する**（未送信を「空で上書き」と解釈しない）。古い版のアプリからの同期で業種選定が消えるのを防ぐため
+- `resource` 無しのデバイス間同期は、`lastSectors`・`scanSectors` が送られてこなかった場合に**既存の値を維持する**（未送信を「空で上書き」と解釈しない）。古い版のアプリからの同期で業種選定が消えるのを防ぐため
 
 ## 開発ルール・よくある落とし穴
 
@@ -261,5 +267,5 @@ Vercelから立花APIを**直接叩かない**。`App.js → api/*.js → tachib
 - 銘柄コードは4桁。`ticker` は `"7203.T"` 形式、立花APIへは `.T` を外して渡す。スキャン時は `CACHE` をクリアして必ず最新データを取る
 - **`src/App.js` の `PUSH_SYNC` を触るとお気に入りが巻き戻る。** スキャン処理が `useCallback` のため、その中で掴む値は初回描画のまま古くなる。これを避けるため、描画のたびに最新の同期関数を `PUSH_SYNC` へ書き写している（`FAV_GROUP_CACHE` と同じ方式）
 - **1日1件のスコア履歴（`sh_<ticker>`。`sh_intraday_` は除く）は、端末の `localStorage` とサーバーの控え（`user:<userId>` の `scoreHist`）の2か所にある。** 起動時にサーバー側で丸ごと置き換えると、送っていない間に端末で記録した日が消えて古い状態に巻き戻る。読み込みは `mergeDailyHist()` で日付単位で混ぜ（`applyServerScoreHist()`）、スキャンと削除（的中率データのリセット・`cleanupOldData()`）の後には `pushSyncNow()` / `pushSyncSoon()` で送ること。サーバー側は受け取った `scoreHist` で丸ごと上書きするため、削除後に送らないと消した記録が控えから戻ってくる
-- **`src/App.js` の `applySyncedData()` は、同期パネルで ID を切り替えたときに `last_sectors` を上書きする。** 受け取った `lastSectors` が空でない場合に `localStorage` を書き換えるため、ID を切り替えた直後は業種選定が切替先のものに変わる
+- **`src/App.js` の `applySyncedData()` は、同期パネルで ID を切り替えたときに `last_sectors` を上書きする。** 受け取った `lastSectors` が空でない場合に `localStorage` を書き換えるため、ID を切り替えた直後は業種選定が切替先のものに変わる。自動スキャンの業種（`scan_sectors`）も切替先に合わせ、切替先が未設定（`null`）なら端末の値を消す（前のIDの設定を切替先へ送らないため）
 - **`api/sector.js` の `sectorCache` と分岐を触ると AI 呼び出しが増える。** `?sectors=` が付かない呼び出しは `getPromisingSectors()` → `askAIForSectors()` で `/api/ai` を叩く実装が現役で、回数を抑えているのは `sectorCache`（24時間・プロセス内メモリ）だけ。キャッシュの条件を緩める（保持時間の短縮・判定の削除）と課金が発生する。なおフロントは前回の業種を `?sectors=` で渡すため通常運用では AI 選定に入らないが、業種が空のときは入る。「今はAIを呼んでいない」を前提に条件を書き換えないこと
