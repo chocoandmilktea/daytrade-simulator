@@ -7100,6 +7100,17 @@ export default function App(){
       .then(function(data){
         // 待っている間に別の ID へ切り替わっていたら、前の ID のデータで上書きしない
         if(userIdRef.current!==userId){recordSyncLoad("IDを切り替えたため使わず",false);return;}
+        // この ID のデータがサーバーに無い（新規登録の送信が失敗した・90日使わず期限が切れた など）ときは、
+        // 応答の中身はすべて空なので反映しない。反映すると端末にしか無いトレード記録・グループ分けが消える
+        if(loadStatus>=200&&loadStatus<300&&data.found===false){
+          if(scanSectors&&!unsentScanRef.current)setUnsentScan({list:scanSectors}); // 次の送信に自動スキャンの業種も載せる
+          recordSyncLoad("サーバーにデータなし（端末の記録をそのまま使う）",false);
+          syncLoadOkRef.current=true;
+          // ログイン済みの端末なら、控えを作り直すために送る（未ログインの端末は今までどおり、次の操作まで送らない）
+          var loggedIn=false;try{loggedIn=localStorage.getItem("daytrade_login_done")==="1";}catch(e){}
+          if(loggedIn)pushSyncSoon("サーバーにデータが無いための送り直し");
+          return;
+        }
         if(data.favs&&data.favs.length>0){setFavs(data.favs.slice());try{localStorage.setItem("fav_tickers",JSON.stringify(data.favs));}catch(e){}}
         if(data.groups){setFavGroups(data.groups);try{localStorage.setItem("fav_groups",JSON.stringify(data.groups));}catch(e){}}
         if(data.groupNames){setGroupNames(function(prev){return Object.assign({},prev,data.groupNames);});try{localStorage.setItem("group_names",JSON.stringify(data.groupNames));}catch(e){}}
