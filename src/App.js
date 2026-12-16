@@ -6633,9 +6633,10 @@ export default function App(){
       if(Array.isArray(lastSectors))payload.lastSectors=lastSectors;
       // 自動スキャンの業種は、まだ届いていない変更があるときと、新規登録（targetId あり）のときだけ載せる。
       // 載せなければサーバーは今の値を残す
+      // 新規登録では先に「未送信」の印を付ける。付けないと、この送信が失敗したとき次から載らず、設定が消えるため
+      if(targetId&&scanSectors&&!unsentScanRef.current)setUnsentScan({list:scanSectors});
       sentScan=unsentScanRef.current;
       if(sentScan)payload.scanSectors=sentScan.list;
-      else if(targetId&&scanSectors)payload.scanSectors=scanSectors;
       body=JSON.stringify(payload);
     }catch(e){recordSyncTry(why,"送る中身の作成で失敗（"+syncErrText(e)+"）",true);return;}
     recordSyncTry(why,"送信中（約"+Math.max(1,Math.round(body.length/1024))+"KB）",false);
