@@ -35,3 +35,30 @@ export async function withFallback(key, fetchFn, ttlSeconds) {
     throw err; // フォールバックも無ければ、元のエラーをそのまま返す
   }
 }
+
+/**
+ * withFallback と同じだが、控えを使ったかどうかと控えの保存時刻も返す。
+ * 控えが古いときに別の取得元（日足）へ切り替えるか判断するため（api/ranking.js）。
+ * @param {(data: any) => boolean} [shouldSave] - 控えに残してよい中身か。false なら返すだけで控えは上書きしない
+ * @returns {Promise<{data: any, fromSnapshot: boolean, savedAt: number|null, error: Error|null}>}
+ *   取得にも控えにも失敗したら例外（元のエラー）
+ */
+export async function withFallbackDetail(key, fetchFn, shouldSave) {
+  const snapshotKey = 'snapshot:' + key;
+
+  try {
+    const data = await fetchFn();
+    if (!shouldSave || shouldSave(data)) {
+      await redis.set(snapshotKey, JSON.stringify({ data, savedAt: Date.now() }), { ex: SNAPSHOT_TTL });
+    }
+    return { data, fromSnapshot: false, savedAt: null, error: null };
+  } catch (err) {
+    const cached = await redis.get(snapshotKey);
+    if (cached) {
+      const parsed = typeof cached === 'string' ? JSON.parse(cached) : cached;
+      console.warn(`[fallback] ${key}: 取得失敗のため ${new Date(parsed.savedAt).toLocaleString('ja-JP')} 時点のデータを候補にする`);
+      return { data: parsed.data, fromSnapshot: true, savedAt: parsed.savedAt, error: err };
+    }
+    throw err;
+  }
+}
