@@ -9,7 +9,7 @@
 
 import { Redis } from "@upstash/redis";
 import { withFallbackDetail } from "./_fallbackCache.js";
-import { RANKING_DAILY_KEY, chooseFallback } from "../src/lib/rankingSource.js";
+import { RANKING_DAILY_KEY, chooseFallback, hasTradedRows } from "../src/lib/rankingSource.js";
 
 const redis = Redis.fromEnv();
 
@@ -63,13 +63,19 @@ const JP_NAMES_FALLBACK = {
   "6857":"アドバンテスト","9101":"日本郵船",
 };
 
-// sector.js から req.headers.host を使って内部fetchするため export
-export async function fetchNameMap(req) {
+// 会社名の表の待ち時間。行にも会社名（立花の銘柄マスタ・JPX の一覧）が入っていて、取れなくても表示は困らない。
+// ここで長く待つと、自動スキャンの組み立ての持ち時間（_scan.js の BUILD_BUDGET_MS＝8秒）を使い切ってしまう
+const NAMES_TIMEOUT_MS = 3000;
+
+// sector.js から req.headers.host を使って内部fetchするため export。
+// basis が "daily"（寄り前の枠）のときは、立花に左右されないよう取りに行かず、行の会社名を使う
+export async function fetchNameMap(req, basis) {
+  if (basis === "daily") return {};
   try {
     const host = req.headers.host || "daytrade-simulator.vercel.app";
     const protocol = host.includes("localhost") ? "http" : "https";
     const r = await fetch(`${protocol}://${host}/api/ipo`, {
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(NAMES_TIMEOUT_MS),
     });
     if (!r.ok) throw new Error("ipo api: " + r.status);
     const json = await r.json();
@@ -132,8 +138,9 @@ export function mapJPBar(bar, names) {
 // 実際の取得（銘柄マスタ・出来高一括取得・並列バッチ処理）はtachibana-server側
 // （webapi.js の /ranking-data）で行っている。ranking.js側はそれを1回呼ぶだけ。
 // 立花の待ち時間。Vercel の関数は10秒で打ち切られるため、立花が応答しないときでも日足に切り替える時間を残す
-// （以前は15秒で、立花が固まると日足に切り替える前に関数ごと落ちていた）
-const TACHIBANA_TIMEOUT_MS = 7000;
+// （以前は15秒で、立花が固まると日足に切り替える前に関数ごと落ちていた）。普段の応答は全銘柄で約4秒。
+// 自動スキャンの組み立ての持ち時間（8秒）の中で、このあと Redis から控えと日足を読む分も残す
+const TACHIBANA_TIMEOUT_MS = 6000;
 
 async function fetchTachibanaRows() {
   const apiUrl = process.env.TACHIBANA_RANKING_API;
@@ -181,14 +188,15 @@ export async function fetchRankingRows(opts) {
 
   let live = null, liveErr = null;
   try {
-    live = await withFallbackDetail("ranking-data", fetchTachibanaRows);
+    live = await withFallbackDetail("ranking-data", fetchTachibanaRows, hasTradedRows);
   } catch (e) {
     liveErr = e;
   }
   if (live && !live.fromSnapshot) return { rows: live.data, source: "tachibana", dataDate: null };
 
   const daily = await readDailyRanking();
-  const pick = chooseFallback(live ? live.savedAt : null, daily ? daily.date : null);
+  const snapshotOk = !!live && hasTradedRows(live.data); // 寄り前に残った「出来高が全銘柄0」の控えは使わない
+  const pick = chooseFallback(snapshotOk ? live.savedAt : null, daily ? daily.date : null);
   if (pick === "snapshot") return { rows: live.data, source: "tachibana-snapshot", dataDate: jstYmd(live.savedAt) };
   if (pick === "daily") {
     console.warn("[ranking] 立花のランキングが取れないため、" + daily.date + " の日足を使う（" + ((live && live.error) || liveErr || {}).message + "）");
@@ -223,7 +231,7 @@ async function getJPRanking(req, opts) {
   const dateStr = getTargetBusinessDay();
 
   const [nameMap, barsResult] = await Promise.allSettled([
-    fetchNameMap(req),
+    fetchNameMap(req, opts && opts.basis),
     fetchDailyBarsWithFallback(dateStr, opts),
   ]);
 

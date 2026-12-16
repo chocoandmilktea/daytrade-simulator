@@ -39,16 +39,18 @@ export async function withFallback(key, fetchFn, ttlSeconds) {
 /**
  * withFallback と同じだが、控えを使ったかどうかと控えの保存時刻も返す。
  * 控えが古いときに別の取得元（日足）へ切り替えるか判断するため（api/ranking.js）。
+ * @param {(data: any) => boolean} [shouldSave] - 控えに残してよい中身か。false なら返すだけで控えは上書きしない
  * @returns {Promise<{data: any, fromSnapshot: boolean, savedAt: number|null, error: Error|null}>}
  *   取得にも控えにも失敗したら例外（元のエラー）
  */
-export async function withFallbackDetail(key, fetchFn, ttlSeconds) {
+export async function withFallbackDetail(key, fetchFn, shouldSave) {
   const snapshotKey = 'snapshot:' + key;
-  const ttl = ttlSeconds > 0 ? ttlSeconds : SNAPSHOT_TTL;
 
   try {
     const data = await fetchFn();
-    await redis.set(snapshotKey, JSON.stringify({ data, savedAt: Date.now() }), { ex: ttl });
+    if (!shouldSave || shouldSave(data)) {
+      await redis.set(snapshotKey, JSON.stringify({ data, savedAt: Date.now() }), { ex: SNAPSHOT_TTL });
+    }
     return { data, fromSnapshot: false, savedAt: null, error: null };
   } catch (err) {
     const cached = await redis.get(snapshotKey);

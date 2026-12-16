@@ -308,6 +308,9 @@ async function buildAndSaveUniverse(opts) {
         console.log("[scan-universe] 業種内の全銘柄（" + sectorJson.sectorTotal + "件）が入っているため、日ごとに顔ぶれが入れ替わらない: " + sectors.join("/"));
       }
     } catch (e) {
+      // 時間切れのときは、同じ元データを使う通常ランキングも間に合わない。続けると関数の10秒制限で
+      // 落ちて、前のリストの期限を延ばす処理まで届かないため、ここで失敗にする
+      if (deadline - Date.now() < 1500) throw new Error("/api/sector 失敗（時間切れ）: " + e.message);
       console.warn("[scan-universe] /api/sector 失敗: " + e.message + " — 通常ランキングに切り替えます");
     }
   }

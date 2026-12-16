@@ -122,7 +122,7 @@ Vercelから立花APIを**直接叩かない**。`App.js → api/*.js → tachib
   - `/names` … 呼び出し元 `api/ipo.js`（Vercel側キャッシュ: 1時間 / `CACHE_TTL`）｜サーバー側キャッシュ: 24時間（銘柄マスタ）。**Vercel側とサーバー側で保持時間が異なる**
   - これらはすべてモジュールスコープの変数（プロセス内メモリ）であり Redis ではない。Lambda コンテナが再利用されたときだけ効くため、実効ヒット率は記載の時間ほど高くない。唯一の例外は `api/stock.js` の決算日マップで、メモリ6時間 → Redis 24時間（`jpx:earnings-map`）の二段構え
 - URLは環境変数から読む（`TACHIBANA_RANKING_API` / `TACHIBANA_ISSUE_DETAIL_API` / `TACHIBANA_TOPIX_API` / `TACHIBANA_NAMES_API`）、認証はヘッダ `X-Relay-Secret`（`TACHIBANA_RELAY_SECRET`）
-- 立花APIの取得はすべて `withFallback(key, fn)`（`api/_fallbackCache.js`）で包み、`AbortSignal.timeout()` を付ける（8秒目安。`/ranking-data` は、Vercel の10秒制限の中で日足に切り替える時間を残すため7秒）。全4エンドポイントが対象
+- 立花APIの取得はすべて `withFallback(key, fn)`（`api/_fallbackCache.js`）で包み、`AbortSignal.timeout()` を付ける（8秒目安。`/ranking-data` は、Vercel の10秒制限の中で日足に切り替える時間を残すため6秒。会社名の表 `/api/ipo` を待つのは3秒まで）。全4エンドポイントが対象
   - 包んでいる … `api/stock.js`（`/topix`・`/issue-detail`）、`api/ranking.js`（`/ranking-data`。控えを使ったかと保存時刻も返す `withFallbackDetail`）、`api/ipo.js`（`/names`）
   - 新しい取得処理を追加する場合も `withFallback` を使うこと
 - 毎日3:00〜8:30はシステムメンテナンスでAPIが落ちるが、`withFallback` がRedisの前回成功データ（3日保持）を返すため問い合わせ自体をスキップしない
@@ -178,7 +178,7 @@ Vercelから立花APIを**直接叩かない**。`App.js → api/*.js → tachib
 - マークの書き込みに失敗した場合は `buildUniverse` を呼ばずエラーを返し、呼び出し側のループを止める（空回り防止）
 - `userId` はリクエストから受け取らず、環境変数 `SCAN_SYNC_USER_ID` で固定
 - 業種絞り込みは同期データの `scanSectors`（自動スキャン専用。アプリの同期パネルの「自動スキャンの業種」で変える）を参照し、空・未設定なら指定なし（全市場）で `/api/ranking` を使う。手元の検索の「前回の業種」（`lastSectors`）は見ない
-- 8:50 の枠（9:00 より前の枠）は、立花が動いていても前日の日足だけで組む（`basis=daily`）。寄り前は立花の出来高が全銘柄0で、ランキングが銘柄コード順になるため
+- 8:50 の枠（9:00 より前の枠）は、立花が動いていても前日の日足だけで組む（`basis=daily`。会社名の表も取りに行かない）。寄り前は立花の出来高が全銘柄0で、ランキングが銘柄コード順になるため。同じ理由で、出来高のある銘柄が半分未満の立花の行は控え（`snapshot:ranking-data`）に残さず、控えにあっても使わない
 - 日足は daytrade-data の `scripts/ranking-build.mjs` が平日の夕方と朝に送る前日（当日）の終値・出来高。日足で組んだ日は、場中でも1日同じ顔ぶれになる
 - 業種内の銘柄が50件以下だと毎日同じ顔ぶれになる。そのときは `scan:universe:meta` の `wholeSector` が `true` になり、ログにも出る
 
@@ -218,7 +218,7 @@ Vercelから立花APIを**直接叩かない**。`App.js → api/*.js → tachib
 | `scan:universe:meta` | 7日 | `UNIVERSE_TTL` を流用（キー名は直書き） | `api/_scan.js` |
 | `scan:universe:built` | 3日 | `UNIVERSE_BUILD_TTL` | `api/_scan.js` |
 | `scan:<YYYY-MM-DD>:<slot>` | 30日 | `RESULT_TTL` | `api/_scan.js` |
-| `ranking:daily` | 5日 | `RANKING_DAILY_TTL`（キー名は `src/lib/rankingSource.js` の `RANKING_DAILY_KEY`） | `api/sync.js`（`resource=ranking-daily` の POST。daytrade-data からの全銘柄の日足の行。900KB超は 413） |
+| `ranking:daily` | 8日（使ってよい古さ `DAILY_MAX_AGE_DAYS`＝7日より長くする） | `RANKING_DAILY_TTL`（キー名は `src/lib/rankingSource.js` の `RANKING_DAILY_KEY`） | `api/sync.js`（`resource=ranking-daily` の POST。daytrade-data からの全銘柄の日足の行。900KB超は 413） |
 | `review:result` | なし（上書き保存） | 定数なし（キー名は `REVIEW_RESULT_KEY`） | `api/sync.js`（`resource=review-result` の POST。daytrade-data からの札の答え合わせの結果。900KB超は 413） |
 
 - `scan:universe` と `scan:universe:meta` は同じ `UNIVERSE_TTL`（7日）だが、`scan:universe:built` だけは別定数 `UNIVERSE_BUILD_TTL`（3日）である。混同しないこと
@@ -252,7 +252,7 @@ Vercelから立花APIを**直接叩かない**。`App.js → api/*.js → tachib
 | `scan-run` | POST のみ | 定時スキャン1バッチの実行窓口。`_scan.js` を動的 import して `runScanBatch()` を呼ぶ（認証必須） |
 | `scan-result` | GET のみ | `date` 指定で全 slot の保存結果を `mget` してまとめて返す |
 | `review-result` | POST・GET | POST=札の答え合わせの結果を `review:result` に上書き保存（期限なし。`X-Relay-Secret` 必須。送り手は daytrade-data の review-judge）。GET=保存されている結果を返す（認証なし。無ければ null）。表示は `src/App.js` の `ReviewResultPanel` |
-| `ranking-daily` | POST・GET | POST=全銘柄の日足の行（立花の `/ranking-data` と同じ形）を `ranking:daily` に上書き保存（`X-Relay-Secret` 必須。1000行未満は 400、保存済みより古い日付は 409）。GET=行は返さず日付・件数だけ（認証なし。無ければ null。送り手が「もう送ったか」を見るため） |
+| `ranking-daily` | POST・GET | POST=全銘柄の日足の行（立花の `/ranking-data` と同じ形）を `ranking:daily` に上書き保存（`X-Relay-Secret` 必須。1000行未満・先の日付・実在しない日付は 400、保存済みより古い日付は 409）。GET=行は返さず日付・件数だけ（認証なし。無ければ null。送り手が「もう送ったか」を見るため） |
 | （`resource` 無し・未知の値） | POST・GET | デバイス間同期にフォールバック。`userId` 必須。`user:<userId>` を読み書き（90日、GET時に延長） |
 
 - `resource` 無しのデバイス間同期は、`lastSectors`・`scanSectors` が送られてこなかった場合に**既存の値を維持する**（未送信を「空で上書き」と解釈しない）。古い版のアプリからの同期で業種選定が消えるのを防ぐため
@@ -268,4 +268,5 @@ Vercelから立花APIを**直接叩かない**。`App.js → api/*.js → tachib
 - **`src/App.js` の `PUSH_SYNC` を触るとお気に入りが巻き戻る。** スキャン処理が `useCallback` のため、その中で掴む値は初回描画のまま古くなる。これを避けるため、描画のたびに最新の同期関数を `PUSH_SYNC` へ書き写している（`FAV_GROUP_CACHE` と同じ方式）
 - **1日1件のスコア履歴（`sh_<ticker>`。`sh_intraday_` は除く）は、端末の `localStorage` とサーバーの控え（`user:<userId>` の `scoreHist`）の2か所にある。** 起動時にサーバー側で丸ごと置き換えると、送っていない間に端末で記録した日が消えて古い状態に巻き戻る。読み込みは `mergeDailyHist()` で日付単位で混ぜ（`applyServerScoreHist()`）、スキャンと削除（的中率データのリセット・`cleanupOldData()`）の後には `pushSyncNow()` / `pushSyncSoon()` で送ること。サーバー側は受け取った `scoreHist` で丸ごと上書きするため、削除後に送らないと消した記録が控えから戻ってくる
 - **`src/App.js` の `applySyncedData()` は、同期パネルで ID を切り替えたときに `last_sectors` を上書きする。** 受け取った `lastSectors` が空でない場合に `localStorage` を書き換えるため、ID を切り替えた直後は業種選定が切替先のものに変わる。自動スキャンの業種（`scan_sectors`）も切替先に合わせ、切替先が未設定（`null`）なら端末の値を消す（前のIDの設定を切替先へ送らないため）
+- **`scanSectors`（自動スキャンの業種）を毎回の同期に載せないこと。** 載せるのは、画面で変えてまだ届いていないとき（`unsentScanRef` / `scan_sectors_unsent`）と新規登録のときだけ。毎回載せると、古い設定のまま開いている別の端末が、お気に入りの操作などで黙って設定を元に戻す。起動時はサーバーの値を正とし、未送信の変更が残っていれば端末の値を送り直す
 - **`api/sector.js` の `sectorCache` と分岐を触ると AI 呼び出しが増える。** `?sectors=` が付かない呼び出しは `getPromisingSectors()` → `askAIForSectors()` で `/api/ai` を叩く実装が現役で、回数を抑えているのは `sectorCache`（24時間・プロセス内メモリ）だけ。キャッシュの条件を緩める（保持時間の短縮・判定の削除）と課金が発生する。なおフロントは前回の業種を `?sectors=` で渡すため通常運用では AI 選定に入らないが、業種が空のときは入る。「今はAIを呼んでいない」を前提に条件を書き換えないこと

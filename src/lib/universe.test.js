@@ -98,6 +98,40 @@ describe("buildUniverse（自動スキャンの銘柄リスト）", function () 
     expect(mockExpired).toEqual([UNIVERSE_KEY]);
   });
 
+  test("8:50 の枠でも、古い日足では組み直さない", async function () {
+    setSync({});
+    mockStore[UNIVERSE_KEY] = JSON.stringify({ tickers: ["1234.T"], source: "ranking" });
+    responses.ranking = { stocks: [{ ticker: "1111.T" }], source: "yahoo-daily", dataDate: "2026-12-08" };
+    expect(await buildUniverse({ host: "h", date: "2026-12-16", slot: "0850" })).toMatchObject({ saved: false, reason: "stale" });
+    expect(savedTickers()).toEqual(["1234.T"]);
+  });
+
+  test("業種内の全銘柄が入っているときは記録に残す", async function () {
+    setSync({ scanSectors: ["空運業"] });
+    responses.sector = { stocks: [{ ticker: "2222.T" }], source: "yahoo-daily", dataDate: "2026-12-15", sectorTotal: 7, wholeSector: true };
+    await buildUniverse({ host: "h", date: "2026-12-16", slot: "0930" });
+    expect(meta().wholeSector).toBe(true);
+  });
+
+  test("業種で1件も取れなければ全市場で組む", async function () {
+    setSync({ scanSectors: ["空運業"] });
+    responses.sector = { stocks: [], source: "yahoo-daily", dataDate: "2026-12-15", sectorTotal: 0, wholeSector: true };
+    responses.ranking = { stocks: [{ ticker: "1111.T" }], source: "yahoo-daily", dataDate: "2026-12-15" };
+    await buildUniverse({ host: "h", date: "2026-12-16", slot: "0930" });
+    expect(savedTickers()).toEqual(["1111.T", "9999.T"]);
+    expect(meta()).toMatchObject({ source: "ranking(業種で取れなかったため代替)", wholeSector: false });
+  });
+
+  test("業種の取得が時間切れなら、全市場は試さず失敗にして前のリストの期限を延ばす", async function () {
+    setSync({ scanSectors: ["化学"] });
+    var t = Date.now(), spy = jest.spyOn(Date, "now").mockImplementation(function () { return t; });
+    global.fetch = async function (url) { urls.push(String(url)); t += 8000; throw new Error("timeout"); };
+    await expect(buildUniverse({ host: "h", date: "2026-12-16", slot: "0930" })).rejects.toThrow("時間切れ");
+    spy.mockRestore();
+    expect(urls.length).toBe(1);
+    expect(mockExpired).toEqual([UNIVERSE_KEY]);
+  });
+
   test("ランキングが取れないときは例外になり、前のリストが残る", async function () {
     setSync({});
     mockStore[UNIVERSE_KEY] = JSON.stringify({ tickers: ["1234.T"], source: "ranking" });

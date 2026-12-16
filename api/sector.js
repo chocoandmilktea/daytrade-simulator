@@ -138,7 +138,7 @@ async function getSectorRanking(req, sectors, opts) {
   const sectorNames = sectors.map(function(s) { return s.name; });
 
   const [names, barsResult] = await Promise.all([
-    fetchNameMap(req),
+    fetchNameMap(req, opts && opts.basis),
     fetchDailyBarsWithFallback(dateStr, opts),
   ]);
 

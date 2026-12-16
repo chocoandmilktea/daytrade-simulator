@@ -5587,6 +5587,15 @@ function saveScanSectors(list){
     else localStorage.removeItem("scan_sectors");
   }catch(e){}
 }
+// 自動スキャンの業種を変えたが、まだサーバーに届いていない分（{list:[…]}。無ければ null）。
+// この設定は変えたときだけ送る。毎回の同期に載せると、古い設定のまま開いている別の端末が、お気に入りの操作などで
+// 黙って元に戻してしまうため。送信に失敗したら印を残し、届くまで次の同期に載せる
+function loadUnsentScanSectors(){
+  try{var v=JSON.parse(localStorage.getItem("scan_sectors_unsent")||"null");return v&&Array.isArray(v.list)?v:null;}catch(e){return null;}
+}
+function saveUnsentScanSectors(v){
+  try{if(v)localStorage.setItem("scan_sectors_unsent",JSON.stringify(v));else localStorage.removeItem("scan_sectors_unsent");}catch(e){}
+}
 
 // 合言葉＋PINから、常に同じデバイスIDを作り出す（サーバーには合言葉自体を送らない）
 async function deriveUserId(word,pin){
@@ -5671,7 +5680,7 @@ function SyncPanel(p){
   }
   // 合言葉＋PINでログイン（初めての組み合わせなら、今の端末データをそのまま新規登録する）
   async function loginWithPassphrase(){
-    if(!word.trim()||!pin.trim())return;
+    if(!word.trim()||!pin.trim()||!p.syncLoaded)return;
     setLoginStatus("loading");
     try{
       var id=await deriveUserId(word,pin);
@@ -5696,7 +5705,8 @@ function SyncPanel(p){
   }
   var favCount=(function(){try{return JSON.parse(localStorage.getItem("fav_tickers")||"[]").length;}catch(e){return 0;}})();
   var tradeCount=(function(){try{return loadTrades("personal").length;}catch(e){return 0;}})();
-  var loginReady=word.trim()&&pin.trim();
+  // 起動時の読み込みが終わるまでは送信が止まっているため、新規登録が届かないまま「ログイン済み」にならないよう待つ
+  var loginReady=word.trim()&&pin.trim()&&p.syncLoaded;
   var scanSectors=p.scanSectors||[];
   return(
     <div>
@@ -5706,7 +5716,7 @@ function SyncPanel(p){
         <input style={{background:"#040c18",border:"1px solid #1e4070",borderRadius:6,color:"#b8cce0",padding:"10px 12px",fontSize:16,width:"100%",boxSizing:"border-box",marginBottom:8}} value={word} placeholder="合言葉（例：さくら）" onChange={function(e){setWord(e.target.value);}}/>
         <input style={{background:"#040c18",border:"1px solid #1e4070",borderRadius:6,color:"#b8cce0",padding:"10px 12px",fontSize:16,width:"100%",boxSizing:"border-box",marginBottom:10}} value={pin} placeholder="PIN（例：1234）" inputMode="numeric" onChange={function(e){setPin(e.target.value);}}/>
         <button onClick={loginWithPassphrase} disabled={!loginReady||loginStatus==="loading"} style={{width:"100%",background:loginReady?"linear-gradient(135deg,#22d3a0,#059669)":"#0a1828",border:"none",borderRadius:8,color:"#fff",padding:"10px",fontSize:14,fontWeight:700,cursor:loginReady?"pointer":"not-allowed"}}>
-          {loginStatus==="loading"?"ログイン中...":loginStatus==="ok"?"✅ ログイン済み":loginStatus==="error"?"❌ 失敗しました":"ログイン / 新規登録"}
+          {!p.syncLoaded?"起動時の読み込みを待っています...":loginStatus==="loading"?"ログイン中...":loginStatus==="ok"?"✅ ログイン済み":loginStatus==="error"?"❌ 失敗しました":"ログイン / 新規登録"}
         </button>
         <div style={{fontSize:11,color:"#2a6060",marginTop:8}}>※ 初めて使う合言葉＋PINの組み合わせなら、新規データとして自動的に登録されます</div>
         <div style={{fontSize:12,color:lastPush&&lastPush.t&&!lastPush.ok?"#f87171":"#4a7090",marginTop:8}}>{lastPushLabel}</div>
@@ -5720,7 +5730,7 @@ function SyncPanel(p){
       <div style={{background:"#071428",border:"1px solid #0f2040",borderRadius:10,padding:"14px 16px",marginBottom:14}}>
         <div style={{fontSize:14,fontWeight:700,color:"#e0f0ff",marginBottom:4}}>🤖 自動スキャンの業種</div>
         <div style={{fontSize:12,color:"#4a7090",marginBottom:10}}>サーバーが決まった時刻に行うスキャンの対象です。手元のスキャンで選ぶ業種とは別で、お気に入りとトレード中の銘柄は必ず入ります</div>
-        <div style={{fontSize:13,fontWeight:700,color:"#b8cce0",marginBottom:10}}>{"今の設定："+(scanSectors.length?scanSectors.join("・"):"指定なし（全市場）")}</div>
+        <div style={{fontSize:13,fontWeight:700,color:"#b8cce0",marginBottom:10}}>{"今の設定："+(scanSectors.length?scanSectors.join("・"):"指定なし（全市場）")}{p.unsentScanRef.current&&<span style={{color:"#f87171",marginLeft:8}}>（サーバーに未送信）</span>}</div>
         <div style={{display:"flex",gap:8}}>
           <button onClick={function(){p.changeScanSectors([]);}} disabled={!p.syncLoaded||!scanSectors.length} style={{flex:1,background:"#0a1828",border:"1px solid #1e4070",borderRadius:8,color:p.syncLoaded&&scanSectors.length?"#b8cce0":"#2a4060",padding:"10px",fontSize:13,fontWeight:700,cursor:p.syncLoaded&&scanSectors.length?"pointer":"not-allowed"}}>指定なしに戻す</button>
           <button onClick={p.openScanSectorPicker} disabled={!p.syncLoaded} style={{flex:1,background:"#0a1828",border:"1px solid #1e4070",borderRadius:8,color:p.syncLoaded?"#b8cce0":"#2a4060",padding:"10px",fontSize:13,fontWeight:700,cursor:p.syncLoaded?"pointer":"not-allowed"}}>業種を選ぶ</button>
@@ -6549,8 +6559,17 @@ export default function App(){
   // 業種一覧は「手元のスキャン」と「自動スキャンの業種」の両方で使う。pickerForAuto が true なら自動スキャンの設定として閉じる
   var pickerForAutoS=useState(false);var pickerForAuto=pickerForAutoS[0],setPickerForAuto=pickerForAutoS[1];
   var scanSectorsS=useState(loadScanSectors);var scanSectors=scanSectorsS[0],setScanSectors=scanSectorsS[1];
-  function applyScanSectors(list){saveScanSectors(list);setScanSectors(list);} // サーバーから受け取った値を端末に写すだけ（送らない）
-  function changeScanSectors(list){applyScanSectors(list);pushSyncNow("自動スキャンの業種の変更");}
+  var unsentScanRef=useRef(undefined);
+  if(unsentScanRef.current===undefined)unsentScanRef.current=loadUnsentScanSectors();
+  function setUnsentScan(v){unsentScanRef.current=v;saveUnsentScanSectors(v);}
+  // サーバーから受け取った値を端末に写すだけ（送らない）。未送信の変更は捨てる
+  function applyScanSectors(list){setUnsentScan(null);saveScanSectors(list);setScanSectors(list);}
+  // 画面で変えたとき。送る値は unsentScanRef から取るため、端末への保存に失敗しても画面と送信が食い違わない
+  function changeScanSectors(list){
+    applyScanSectors(list);
+    setUnsentScan({list:list});
+    pushSyncNow("自動スキャンの業種の変更");
+  }
   function openManualPicker(){setPickerForAuto(false);setPickedSectors([]);setSectorPickerOpen(true);}
   function openScanSectorPicker(){setPickerForAuto(true);setPickedSectors(scanSectors||[]);setSectorPickerOpen(true);}
   function confirmScanSectors(){
@@ -6573,6 +6592,8 @@ export default function App(){
   }
 
   var userIdS=useState(function(){try{var id=localStorage.getItem("daytrade_uid");if(!id){id="u_"+Math.random().toString(36).slice(2,10);localStorage.setItem("daytrade_uid",id);}return id;}catch(e){return"u_default";}});var userId=userIdS[0],setUserId=userIdS[1];
+  // 起動時の読み込みの応答が届いたときに、途中で ID が切り替わっていないかを見るため
+  var userIdRef=useRef(userId);userIdRef.current=userId;
   var SYNC_API="https://daytrade-simulator.vercel.app/api/sync";
   // sh_intraday_* は同期対象から除外する。自動スキャン（Phase 2以降）が始まると
   // 1日あたり数百〜千件単位で増えるため、混ぜると同期ペイロードが肥大化して保存に失敗する
@@ -6596,10 +6617,10 @@ export default function App(){
     var why=trigger||"お気に入りやトレードの操作";
     if(!syncLoaded){recordSyncTry(why,"起動時の読み込みが終わっていないため送らず",true);return;} // 起動時の読み込み完了前は保存しない
     // 送る中身の作成で例外が出ても呼び出し元へ投げず、理由を記録して止める
-    var body;
+    var body,sentScan=null;
     try{
-      // last_sectors（前回の業種）は端末間で揃えるため、scan_sectors（自動スキャンの業種）はサーバー側スキャンが
-      // 銘柄リストを組み立てる材料になるため同期する。どちらも未保存のときは項目ごと送らない＝他端末の値を消さない
+      // last_sectors（前回の業種）は端末間で揃えるため同期する。
+      // 未保存（1度もスキャンしていない端末）のときは項目ごと送らない＝他端末の値を消さない
       var lastSectors=(function(){try{var v=localStorage.getItem("last_sectors");return v?JSON.parse(v):null;}catch(e){return null;}})();
       var payload={
         favs:nextFavs,
@@ -6610,8 +6631,11 @@ export default function App(){
         personalTrades:nextPersonalTrades!==undefined?nextPersonalTrades:personalTrades
       };
       if(Array.isArray(lastSectors))payload.lastSectors=lastSectors;
-      var autoSectors=loadScanSectors();
-      if(autoSectors)payload.scanSectors=autoSectors;
+      // 自動スキャンの業種は、まだ届いていない変更があるときと、新規登録（targetId あり）のときだけ載せる。
+      // 載せなければサーバーは今の値を残す
+      sentScan=unsentScanRef.current;
+      if(sentScan)payload.scanSectors=sentScan.list;
+      else if(targetId&&scanSectors)payload.scanSectors=scanSectors;
       body=JSON.stringify(payload);
     }catch(e){recordSyncTry(why,"送る中身の作成で失敗（"+syncErrText(e)+"）",true);return;}
     recordSyncTry(why,"送信中（約"+Math.max(1,Math.round(body.length/1024))+"KB）",false);
@@ -6619,6 +6643,7 @@ export default function App(){
     // 返事が来ないまま「送信中」で止まり続けないよう、30秒で諦めて失敗として記録する
     fetch(SYNC_API+"?userId="+(targetId||userId),{method:"POST",headers:{"Content-Type":"application/json"},body:body,signal:AbortSignal.timeout(30000)})
       .then(function(r){
+        if(r.ok&&sentScan&&unsentScanRef.current===sentScan)setUnsentScan(null); // 送った後にまた変えていれば残す
         recordSyncPush(r.ok);
         recordSyncTry(why,(r.ok?"成功":"失敗")+"（HTTP "+r.status+"）",!r.ok);
       })
@@ -7072,14 +7097,21 @@ export default function App(){
     fetch(SYNC_API+"?userId="+userId,{cache:"no-store",signal:AbortSignal.timeout(8000)})
       .then(function(r){loadStatus=r.status;return r.json();})
       .then(function(data){
+        // 待っている間に別の ID へ切り替わっていたら、前の ID のデータで上書きしない
+        if(userIdRef.current!==userId){recordSyncLoad("IDを切り替えたため使わず",false);return;}
         if(data.favs&&data.favs.length>0){setFavs(data.favs.slice());try{localStorage.setItem("fav_tickers",JSON.stringify(data.favs));}catch(e){}}
         if(data.groups){setFavGroups(data.groups);try{localStorage.setItem("fav_groups",JSON.stringify(data.groups));}catch(e){}}
         if(data.groupNames){setGroupNames(function(prev){return Object.assign({},prev,data.groupNames);});try{localStorage.setItem("group_names",JSON.stringify(data.groupNames));}catch(e){}}
         if(data.personalTrades){saveTrades("personal",data.personalTrades);setPersonalTrades(data.personalTrades);}
         // 置き換えではなく日付単位で混ぜる（送っていない間の端末の記録を消さないため）
         if(data.scoreHist)applyServerScoreHist(data.scoreHist);
-        // 「前回の業種」と「自動スキャンの業種」も端末間で揃える（自動スキャンの業種は未設定（null）なら端末の値を変えない）
-        if(Array.isArray(data.scanSectors))applyScanSectors(data.scanSectors);
+        // 「自動スキャンの業種」はサーバーの値が正（自動スキャンが見るのはサーバー側のため）。
+        // ただし、前回届かなかった変更が残っていれば端末の値を優先し、送り直す
+        if(loadStatus>=200&&loadStatus<300){
+          if(unsentScanRef.current){setScanSectors(unsentScanRef.current.list);pushSyncSoon("自動スキャンの業種の送り直し");}
+          else applyScanSectors(Array.isArray(data.scanSectors)?data.scanSectors:null);
+        }
+        // 「前回の業種」も端末間で揃える
         if(data.lastSectors&&data.lastSectors.length){try{localStorage.setItem("last_sectors",JSON.stringify(data.lastSectors));}catch(e){}}
         recordSyncLoad(loadStatus>=200&&loadStatus<300?"成功":"失敗（HTTP "+loadStatus+"）",!(loadStatus>=200&&loadStatus<300));
         syncLoadOkRef.current=loadStatus>=200&&loadStatus<300;
@@ -7268,7 +7300,7 @@ export default function App(){
           {activeTab==="market"&&<MarketPredictionPanel stocks={stocks} vix={vix} predictionResult={predictionResult} setPredictionResult={setPredictionResult} predictionLoading={predictionLoading} setPredictionLoading={setPredictionLoading} favs={favs} toggleFav={toggleFav}/>}
           {activeTab==="news"&&<NewsPanel/>}
           {activeTab==="event"&&<EventPanel stocks={stocks}/>}
-          {activeTab==="sync"&&<SyncPanel userId={userId} setUserId={setUserId} syncApi={SYNC_API} favs={favs} favGroups={favGroups} groupNames={groupNames} personalTrades={personalTrades} syncToServer={syncToServer} setFavs={setFavs} setFavGroups={setFavGroups} setGroupNames={setGroupNames} setPersonalTrades={setPersonalTrades} scan={scan} syncLoaded={syncLoaded} scanSectors={scanSectors} applyScanSectors={applyScanSectors} changeScanSectors={changeScanSectors} openScanSectorPicker={openScanSectorPicker}/>}
+          {activeTab==="sync"&&<SyncPanel userId={userId} setUserId={setUserId} syncApi={SYNC_API} favs={favs} favGroups={favGroups} groupNames={groupNames} personalTrades={personalTrades} syncToServer={syncToServer} setFavs={setFavs} setFavGroups={setFavGroups} setGroupNames={setGroupNames} setPersonalTrades={setPersonalTrades} scan={scan} syncLoaded={syncLoaded} unsentScanRef={unsentScanRef} scanSectors={scanSectors} applyScanSectors={applyScanSectors} changeScanSectors={changeScanSectors} openScanSectorPicker={openScanSectorPicker}/>}
           {activeTab==="guide"&&<GuidePanel/>}
         </div>
       </div>

@@ -15,6 +15,20 @@ function ymdToMs(ymd) {
   return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : NaN;
 }
 
+// 行に「その日の出来高」が入っているか（出来高のある銘柄が半分以上）。寄り前の立花は出来高が全銘柄0で、
+// 上位を選ぶと銘柄コード順になるため、控えに残さず、控えにあっても使わない
+export function hasTradedRows(rows) {
+  if (!Array.isArray(rows) || !rows.length) return false;
+  return rows.filter(function (r) { return r && Number(r.volume) > 0; }).length * 2 >= rows.length;
+}
+
+// 日足の日付として受け付けてよいか：実在する日付で、今日（日本時間、todayYmd）より後でないこと。
+// 先の日付を保存すると、以後の正しい日付が「保存済みより古い」として断られ続けるため
+export function isAcceptableDailyDate(ymd, todayYmd) {
+  var t = ymdToMs(ymd);
+  return isFinite(t) && new Date(t).toISOString().slice(0, 10) === ymd && ymd <= todayYmd;
+}
+
 // 日足の値が確定する時刻（その日の 15:30 日本時間）のミリ秒
 export function dailyCloseMs(ymd) {
   var t = ymdToMs(ymd);

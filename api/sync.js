@@ -18,7 +18,7 @@
 
 import { Redis } from '@upstash/redis';
 import { gzipSync, gunzipSync } from 'zlib';
-import { RANKING_DAILY_KEY } from '../src/lib/rankingSource.js';
+import { RANKING_DAILY_KEY, isAcceptableDailyDate } from '../src/lib/rankingSource.js';
 
 const redis = Redis.fromEnv();
 const TTL = 60 * 60 * 24 * 90; // 90日（秒）
@@ -288,13 +288,12 @@ async function handleReviewResult(req, res) {
 // ⑥ 日足のランキング用データ（daytrade-data の scripts/ranking-build.mjs が平日の夕方と朝に POST し、
 //    api/ranking.js が立花のランキングを取れないときと寄り前の 8:50 の枠に使う）
 // POST: 合言葉必須。{ version, source, date: "YYYY-MM-DD", builtAt, count, rows: [{code,name,sector,price,prevClose,volume}] }。
-//       行が RANKING_DAILY_MIN_ROWS 未満（手元の試しの一部だけ等）と、保存済みより古い日付は受け付けない。
+//       実在しない日付・先の日付、行が RANKING_DAILY_MIN_ROWS 未満（手元の試しの一部だけ等）と、保存済みより古い日付は受け付けない。
 //       RANKING_DAILY_MAX_BYTES を超えたら 413。期限 RANKING_DAILY_TTL で ranking:daily へ上書き
 // GET : 認証なし。行は返さず { date, builtAt, count, source } だけ（送る側が「もう送ったか」を見るため）。無ければ null
 const RANKING_DAILY_MAX_BYTES = 900 * 1024; // Upstash の1リクエスト1MBに余裕を残す
-const RANKING_DAILY_TTL = 60 * 60 * 24 * 5; // 5日（秒）。連休明けの朝まで残す。古さの判定は使う側（DAILY_MAX_AGE_DAYS）
+const RANKING_DAILY_TTL = 60 * 60 * 24 * 8; // 8日（秒）。使ってよい古さ（DAILY_MAX_AGE_DAYS＝7日）より先に消えないようにする
 const RANKING_DAILY_MIN_ROWS = 1000; // 内国株は約3,700銘柄。これより少なければ全銘柄ぶんではない
-const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
 async function readRankingDaily() {
   let v = await redis.get(RANKING_DAILY_KEY);
   if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { v = null; } }
@@ -308,7 +307,8 @@ async function handleRankingDaily(req, res) {
       try { body = JSON.parse(body); } catch (e) { return res.status(400).json({ error: 'invalid json' }); }
     }
     if (!body || typeof body !== 'object' || Array.isArray(body)) return res.status(400).json({ error: 'object required' });
-    if (!YMD_RE.test(String(body.date || ''))) return res.status(400).json({ error: 'date (YYYY-MM-DD) required' });
+    const todayJst = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    if (!isAcceptableDailyDate(body.date, todayJst)) return res.status(400).json({ error: 'date (YYYY-MM-DD, not in the future) required' });
     if (!Array.isArray(body.rows) || body.rows.length < RANKING_DAILY_MIN_ROWS) {
       return res.status(400).json({ error: 'rows too few', rows: Array.isArray(body.rows) ? body.rows.length : null, min: RANKING_DAILY_MIN_ROWS });
     }
